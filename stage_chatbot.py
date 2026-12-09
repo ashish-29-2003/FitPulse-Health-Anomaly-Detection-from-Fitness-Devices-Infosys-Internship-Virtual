@@ -1,4 +1,4 @@
-"""Per-stage AI tutor chatbot component for FitPulse."""
+"""Per-stage AI tutor chatbot component for FitPulse (right-side floating button + dialog)."""
 
 from __future__ import annotations
 
@@ -34,6 +34,12 @@ QUICK_QUESTIONS = [
     ("method", "Why this method/parameter?"),
     ("limitations", "Any limitations?"),
 ]
+
+# Two stages share the TSFresh page; offset TSFresh above Prophet so the right-side buttons never overlap.
+_FAB_CONFIG: dict[str, tuple[str, int]] = {
+    "m2_tsfresh": ("🤖 Ask AI · TSFresh", 80),
+    "m2_prophet": ("🤖 Ask AI · Prophet", 24),
+}
 
 
 def _get_secret_or_env(key: str, default: str | None = None) -> str | None:
@@ -84,7 +90,6 @@ def _normalize_recent_history(history: list[dict[str, str]]) -> list[dict[str, s
             normalized[-1]["content"] = f"{normalized[-1]['content']}\n\n{content}"
         else:
             normalized.append({"role": role, "content": content})
-    # Ensure the final message before appending our new user turn is assistant (if non-empty).
     while normalized and normalized[-1]["role"] == "user":
         normalized.pop()
     return normalized
@@ -196,76 +201,134 @@ def _stream_anthropic_response(messages: list[dict[str, str]]) -> str | None:
             "🚦 **Rate limit reached** on the Anthropic API. Please wait a moment and try again."
         )
     except Exception as exc:
-        st.warning(f"⚠️ **AI tutor is temporarily unavailable** ({type(exc).__name__}). The rest of FitPulse continues to work normally.")
+        st.warning(
+            f"⚠️ **AI tutor is temporarily unavailable** ({type(exc).__name__}). The rest of FitPulse continues to work normally."
+        )
     return None
 
 
-def render_stage_chatbot(stage_id: str) -> None:
-    """Render the per-stage 'Ask AI about this stage' expander with isolated history."""
+def _ensure_history(stage_id: str) -> list[dict[str, str]]:
+    """Initialize and return the chat history list for stage_id."""
     if CHAT_HISTORY_KEY not in st.session_state or not isinstance(st.session_state[CHAT_HISTORY_KEY], dict):
         st.session_state[CHAT_HISTORY_KEY] = {}
     if stage_id not in st.session_state[CHAT_HISTORY_KEY] or not isinstance(
         st.session_state[CHAT_HISTORY_KEY][stage_id], list
     ):
         st.session_state[CHAT_HISTORY_KEY][stage_id] = []
+    return st.session_state[CHAT_HISTORY_KEY][stage_id]
 
-    history: list[dict[str, str]] = st.session_state[CHAT_HISTORY_KEY][stage_id]
+
+def _clear_history(stage_id: str) -> None:
+    """Callback to clear a single stage's chat history while keeping the dialog open."""
+    if CHAT_HISTORY_KEY in st.session_state and isinstance(st.session_state[CHAT_HISTORY_KEY], dict):
+        st.session_state[CHAT_HISTORY_KEY][stage_id] = []
+
+
+@st.dialog("🤖 Ask AI about this stage", width="large")
+def _open_stage_chat_dialog(stage_id: str) -> None:
+    """Render the stage-scoped AI tutor inside a dialog modal."""
+    history = _ensure_history(stage_id)
     ctx = get_stage_context(stage_id)
     is_run = ctx.get("status") == "run"
 
-    with st.expander("🤖 Ask AI about this stage", expanded=bool(history)):
+    st.caption(
+        "🔒 Privacy notice: Only aggregate statistics, stage metadata, and at most 10 sample rows "
+        "(never raw heart-rate or sleep rows) are sent to the AI model."
+    )
+
+    if not is_run:
+        st.info(
+            f"⏳ **Run this stage first** to ask about your actual results.\n\n"
+            f"**Generic Description ({ctx.get('title', stage_id)}):** {ctx.get('generic_description', '')}"
+        )
+    else:
         st.caption(
-            "🔒 Privacy notice: Only aggregate statistics, stage metadata, and at most 10 sample rows "
-            "(never raw heart-rate or sleep rows) are sent to the AI model."
+            f"✅ Context ready for **{ctx.get('title', stage_id)}** "
+            f"(recorded {ctx.get('recorded_at', 'this session')})."
         )
 
-        if not is_run:
-            st.info(
-                f"⏳ **Run this stage first** to ask about your actual results.\n\n"
-                f"**Generic Description ({ctx.get('title', stage_id)}):** {ctx.get('generic_description', '')}"
-            )
-        else:
-            st.caption(f"✅ Context ready for **{ctx.get('title', stage_id)}** (recorded {ctx.get('recorded_at', 'this session')}).")
+    chat_container = st.container(height=360)
+    with chat_container:
+        for msg in history:
+            with st.chat_message(msg["role"]):
+                st.markdown(msg["content"])
 
-        chat_container = st.container()
+    btn_cols = st.columns([1, 1, 1, 1, 0.7])
+    pending_prompt: str | None = None
+    for idx, (btn_slug, label) in enumerate(QUICK_QUESTIONS):
+        with btn_cols[idx]:
+            if st.button(label, key=f"quick_{stage_id}_{btn_slug}", use_container_width=True):
+                pending_prompt = label
+
+    with btn_cols[4]:
+        st.button(
+            "🗑️ Clear",
+            key=f"clear_chat_{stage_id}",
+            use_container_width=True,
+            on_click=_clear_history,
+            args=(stage_id,),
+        )
+
+    typed_prompt = st.chat_input(
+        "Ask a question about this stage...",
+        key=f"chat_input_{stage_id}",
+    )
+    prompt = pending_prompt or typed_prompt
+
+    if prompt:
         with chat_container:
-            for msg in history:
-                with st.chat_message(msg["role"]):
-                    st.markdown(msg["content"])
+            with st.chat_message("user"):
+                st.markdown(prompt)
 
-        # Quick prompt buttons + Clear button
-        btn_cols = st.columns([1, 1, 1, 1, 0.7])
-        pending_prompt: str | None = None
-        for idx, (btn_slug, label) in enumerate(QUICK_QUESTIONS):
-            with btn_cols[idx]:
-                if st.button(label, key=f"quick_{stage_id}_{btn_slug}", use_container_width=True):
-                    pending_prompt = label
-
-        with btn_cols[4]:
-            if st.button("🗑️ Clear", key=f"clear_chat_{stage_id}", use_container_width=True):
-                st.session_state[CHAT_HISTORY_KEY][stage_id] = []
-                st.rerun()
-
-        typed_prompt = st.chat_input(
-            "Ask a question about this stage...",
-            key=f"chat_input_{stage_id}",
-        )
-        prompt = pending_prompt or typed_prompt
-
-        if prompt:
-            with chat_container:
-                with st.chat_message("user"):
-                    st.markdown(prompt)
-
-                with st.chat_message("assistant"):
-                    if not is_run:
-                        reply = _build_not_run_reply(stage_id, ctx)
-                        st.markdown(reply)
+            with st.chat_message("assistant"):
+                if not is_run:
+                    reply = _build_not_run_reply(stage_id, ctx)
+                    st.markdown(reply)
+                    history.append({"role": "user", "content": prompt})
+                    history.append({"role": "assistant", "content": reply})
+                else:
+                    messages = _build_llm_messages(stage_id, ctx, history, prompt)
+                    reply = _stream_anthropic_response(messages)
+                    if reply:
                         history.append({"role": "user", "content": prompt})
                         history.append({"role": "assistant", "content": reply})
-                    else:
-                        messages = _build_llm_messages(stage_id, ctx, history, prompt)
-                        reply = _stream_anthropic_response(messages)
-                        if reply:
-                            history.append({"role": "user", "content": prompt})
-                            history.append({"role": "assistant", "content": reply})
+
+
+def render_stage_chatbot(stage_id: str) -> None:
+    """Render a floating right-side 'Ask AI' button that opens the stage's AI tutor dialog."""
+    _ensure_history(stage_id)
+    ctx = get_stage_context(stage_id)
+    btn_label, bottom_px = _FAB_CONFIG.get(stage_id, ("🤖 Ask AI", 24))
+    btn_key = f"ai_fab_{stage_id}"
+
+    st.markdown(
+        f"""
+        <style>
+        .st-key-{btn_key} {{
+            position: fixed;
+            right: 24px;
+            bottom: {bottom_px}px;
+            z-index: 999;
+            width: auto !important;
+        }}
+        .st-key-{btn_key} button {{
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%) !important;
+            color: #ffffff !important;
+            border: 1px solid rgba(255, 255, 255, 0.28) !important;
+            border-radius: 999px !important;
+            padding: 0.6rem 1.25rem !important;
+            font-weight: 600 !important;
+            box-shadow: 0 8px 24px rgba(102, 126, 234, 0.45) !important;
+            transition: transform 0.15s ease, box-shadow 0.15s ease !important;
+        }}
+        .st-key-{btn_key} button:hover {{
+            transform: translateY(-2px);
+            box-shadow: 0 12px 28px rgba(102, 126, 234, 0.65) !important;
+        }}
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    if st.button(btn_label, key=btn_key, help=f"Ask AI about {ctx.get('title', stage_id)}"):
+        _open_stage_chat_dialog(stage_id)
