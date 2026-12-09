@@ -19,4 +19,4 @@ notebook/*.csv
 notebook/*.ipynb
 project manual.pdf
 .devcontainer
-
+.streamlit/secrets.toml

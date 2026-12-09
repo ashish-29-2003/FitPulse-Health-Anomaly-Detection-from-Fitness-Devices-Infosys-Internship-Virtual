@@ -12,6 +12,9 @@ import time
 import io
 from functools import wraps
 
+from stage_context import record_stage
+from stage_chatbot import render_stage_chatbot
+
 warnings.filterwarnings("ignore")
 
 # Import performance optimization and watermark modules
@@ -1192,8 +1195,51 @@ elif main_section == "📊 Milestone 1: Data Preparation":
                 st.write(f"**Shape:** {hr.shape[0]} rows × {hr.shape[1]} columns")
                 st.write(f"**Columns:** {', '.join(hr.columns.tolist())}")
                 st.dataframe(hr.head(10), use_container_width=True)
+
+            def _first5_meta(df_obj, include_sample_rows=False):
+                head5 = df_obj.head(5)
+                info = {
+                    "rows": int(len(df_obj)),
+                    "columns": int(df_obj.shape[1]),
+                    "column_names": df_obj.columns.tolist(),
+                    "first_5_summary": {
+                        "rows_summarized": int(len(head5)),
+                        "unique_ids_in_first_5": int(head5["Id"].nunique()) if "Id" in head5.columns else None,
+                        "non_null_counts_in_first_5": {str(c): int(head5[c].notna().sum()) for c in head5.columns},
+                    },
+                }
+                if not include_sample_rows:
+                    info["first_5_summary"]["privacy_note"] = "Raw heart-rate/sleep rows withheld; metadata summary only."
+                return info
+
+            record_stage(
+                stage_id="m1_load",
+                title="Milestone 1 · Task 1-2: Load & Preview Files",
+                objective="Load all 5 Fitbit CSV datasets and inspect shapes, columns, and sample previews.",
+                method="CSV ingestion via pandas.read_csv for daily activity, hourly steps, hourly intensities, sleep, and heart rate.",
+                params={"datasets_expected": 5, "ui_preview_rows": 10},
+                metrics={
+                    "daily": _first5_meta(daily, include_sample_rows=True),
+                    "hourly_s": _first5_meta(hourly_s, include_sample_rows=True),
+                    "hourly_i": _first5_meta(hourly_i, include_sample_rows=True),
+                    "sleep": _first5_meta(sleep, include_sample_rows=False),
+                    "hr": _first5_meta(hr, include_sample_rows=False),
+                    "total_rows_across_files": int(len(daily) + len(hourly_s) + len(hourly_i) + len(sleep) + len(hr)),
+                },
+                observations=[
+                    f"Loaded 5 datasets totaling {len(daily) + len(hourly_s) + len(hourly_i) + len(sleep) + len(hr):,} rows.",
+                    f"Daily activity has {daily.shape[0]} rows and {daily.shape[1]} columns; heart rate has {hr.shape[0]:,} rows.",
+                ],
+                tables={
+                    "daily_head5": daily.head(5),
+                    "hourly_steps_head5": hourly_s.head(5),
+                    "hourly_intensities_head5": hourly_i.head(5),
+                },
+            )
         else:
             st.error("❌ Data not loaded. Please upload files in the section above to view previews.")
+
+        render_stage_chatbot("m1_load")
     
     elif milestone1_task == "2️⃣  Task 3-5: Parse & Statistics":
         st.markdown("""
@@ -1241,6 +1287,73 @@ elif main_section == "📊 Milestone 1: Data Preparation":
                 st.write("**Heart Rate Statistics**")
                 numeric_cols_hr = hr.select_dtypes(include=[np.number]).columns.tolist()
                 st.dataframe(hr[numeric_cols_hr].describe(), use_container_width=True)
+
+        _parsed_cols = {}
+        _nat_counts = {}
+        if "ActivityDate" in daily.columns:
+            _parsed_cols["daily"] = {"column": "ActivityDate", "format": "%m/%d/%Y"}
+            _nat_counts["daily.ActivityDate"] = int(pd.to_datetime(daily["ActivityDate"], errors="coerce").isna().sum())
+        elif "Date" in daily.columns:
+            _parsed_cols["daily"] = {"column": "Date", "format": "inferred (pd.to_datetime)"}
+            _nat_counts["daily.Date"] = int(pd.to_datetime(daily["Date"], errors="coerce").isna().sum())
+        if "ActivityHour" in hourly_s.columns:
+            _parsed_cols["hourly_s"] = {"column": "ActivityHour", "format": "%m/%d/%Y %I:%M:%S %p"}
+            _nat_counts["hourly_s.ActivityHour"] = int(pd.to_datetime(hourly_s["ActivityHour"], errors="coerce").isna().sum())
+        if "ActivityHour" in hourly_i.columns:
+            _parsed_cols["hourly_i"] = {"column": "ActivityHour", "format": "%m/%d/%Y %I:%M:%S %p"}
+            _nat_counts["hourly_i.ActivityHour"] = int(pd.to_datetime(hourly_i["ActivityHour"], errors="coerce").isna().sum())
+        if "date" in sleep.columns:
+            _parsed_cols["sleep"] = {"column": "date", "format": "%m/%d/%Y %I:%M:%S %p"}
+            _nat_counts["sleep.date"] = int(pd.to_datetime(sleep["date"], errors="coerce").isna().sum())
+        elif "Date" in sleep.columns:
+            _parsed_cols["sleep"] = {"column": "Date", "format": "inferred (pd.to_datetime)"}
+            _nat_counts["sleep.Date"] = int(pd.to_datetime(sleep["Date"], errors="coerce").isna().sum())
+        if "Time" in hr.columns:
+            _parsed_cols["hr"] = {"column": "Time", "format": "%m/%d/%Y %I:%M:%S %p"}
+            _nat_counts["hr.Time"] = int(pd.to_datetime(hr["Time"], errors="coerce").isna().sum())
+
+        def _col_stats(df_obj, cols):
+            out = {}
+            for col in cols:
+                if col in df_obj.columns:
+                    s = df_obj[col].dropna()
+                    if len(s) > 0:
+                        out[col] = {
+                            "mean": round(float(s.mean()), 2),
+                            "std": round(float(s.std()), 2),
+                            "min": round(float(s.min()), 2),
+                            "max": round(float(s.max()), 2),
+                        }
+            return out
+
+        _daily_desc = daily[numeric_cols_daily].describe().loc[["count", "mean", "std", "min", "max"]].reset_index().rename(columns={"index": "stat"})
+        record_stage(
+            stage_id="m1_parse",
+            title="Milestone 1 · Task 3-5: Parse Timestamps & Statistics",
+            objective="Convert timestamp columns to datetime objects and calculate descriptive statistics.",
+            method="pd.to_datetime with errors='coerce' during preprocessing, followed by DataFrame.describe() on numeric columns.",
+            params={"parsed_timestamp_columns": _parsed_cols},
+            metrics={
+                "date_range": {
+                    "start": daily[date_col].min().strftime("%Y-%m-%d"),
+                    "end": daily[date_col].max().strftime("%Y-%m-%d"),
+                    "days": int(date_range.days),
+                },
+                "nat_counts": _nat_counts,
+                "describe_highlights": {
+                    "daily": _col_stats(daily, ["TotalSteps", "Calories", "VeryActiveMinutes", "SedentaryMinutes"]),
+                    "hourly_steps": _col_stats(hourly_s, ["StepTotal"]),
+                    "sleep": _col_stats(sleep, ["value", "TotalMinutesAsleep"]),
+                    "hr": _col_stats(hr, ["Value"]),
+                },
+            },
+            observations=[
+                f"Tracking window spans {date_range.days} days from {daily[date_col].min().strftime('%Y-%m-%d')} to {daily[date_col].max().strftime('%Y-%m-%d')}.",
+                f"Total NaT count across parsed timestamp columns: {sum(_nat_counts.values())}.",
+            ],
+            tables={"daily_describe_summary": _daily_desc},
+        )
+        render_stage_chatbot("m1_parse")
     
     elif milestone1_task == "3️⃣  Task 6-7: Resample & Normalize":
         st.markdown("""
@@ -1289,6 +1402,43 @@ elif main_section == "📊 Milestone 1: Data Preparation":
             daily_normalized_std = daily.copy()
             daily_normalized_std[numeric_cols] = scaler_std.fit_transform(daily[numeric_cols])
             st.dataframe(daily_normalized_std[numeric_cols].head(10), use_container_width=True)
+
+        record_stage(
+            stage_id="m1_resample",
+            title="Milestone 1 · Task 6-7: Resample & Normalize",
+            objective="Resample hourly step totals to daily records and compare MinMax vs StandardScaler normalization.",
+            method="Group hourly steps by (date, Id) summing StepTotal; then fit_transform numeric daily columns with MinMaxScaler [0, 1] and StandardScaler (mean 0, std 1).",
+            params={
+                "resample_groupby": ["ActivityHour.dt.date", "Id"],
+                "resample_agg": "StepTotal.sum()",
+                "numeric_columns_scaled": numeric_cols,
+            },
+            metrics={
+                "hourly_records_before": int(len(hourly_s)),
+                "daily_records_after": int(len(daily_steps_from_hourly)),
+                "resampled_daily_steps_mean": round(float(daily_steps_from_hourly["DailySteps"].mean()), 2),
+                "resampled_daily_steps_min": round(float(daily_steps_from_hourly["DailySteps"].min()), 2),
+                "resampled_daily_steps_max": round(float(daily_steps_from_hourly["DailySteps"].max()), 2),
+                "minmax_scaled_range": {
+                    "min": round(float(daily_normalized_minmax[numeric_cols].min().min()), 4),
+                    "max": round(float(daily_normalized_minmax[numeric_cols].max().max()), 4),
+                },
+                "standard_scaler_summary": {
+                    "mean_across_cols": round(float(daily_normalized_std[numeric_cols].mean().mean()), 4),
+                    "std_across_cols": round(float(daily_normalized_std[numeric_cols].std(ddof=0).mean()), 4),
+                },
+            },
+            observations=[
+                f"Resampling condensed {len(hourly_s):,} hourly records into {len(daily_steps_from_hourly):,} user-day records.",
+                "Both scalers are shown because MinMaxScaler bounds features to [0, 1] for visual/heatmap comparisons, whereas StandardScaler centers features (mean 0, std 1) for distance-based ML (PCA, KMeans, DBSCAN) without compressing outliers into a fixed bound.",
+            ],
+            tables={
+                "daily_steps_from_hourly_sample": daily_steps_from_hourly.head(5),
+                "minmax_sample": daily_normalized_minmax[numeric_cols].head(5),
+                "standard_scaler_sample": daily_normalized_std[numeric_cols].head(5),
+            },
+        )
+        render_stage_chatbot("m1_resample")
     
     elif milestone1_task == "4️⃣  Task 8-9: Master DataFrame":
         st.markdown("""
@@ -1314,6 +1464,8 @@ elif main_section == "📊 Milestone 1: Data Preparation":
         hourly_steps_daily.columns = [date_col, "Id", "HourlyStepsTotal"]
         
         master = daily_copy.merge(hourly_steps_daily, on=["Id", date_col], how="left")
+        _rows_after_hourly_merge = len(master)
+        _cols_added_step8 = master.shape[1] - daily.shape[1]
         
         col_master1, col_master2 = st.columns(2)
         with col_master1:
@@ -1342,6 +1494,13 @@ elif main_section == "📊 Milestone 1: Data Preparation":
         # Merge with consistency (both use the same date_col type)
         master = master.merge(sleep_daily, on=["Id", date_col], how="left")
         master = master.merge(hr_daily, on=["Id", date_col], how="left")
+
+        _missing_before_fill = {str(c): int(master[c].isna().sum()) for c in master.columns if master[c].isna().sum() > 0}
+        _zeros_before_fill = {
+            str(c): int((master[c] == 0).sum())
+            for c in master.select_dtypes(include=[np.number]).columns
+            if c != 'Id' and (master[c] == 0).sum() > 0
+        }
         
         st.success(f"✅ Master DataFrame Created: {master.shape[0]} rows × {master.shape[1]} columns")
         st.dataframe(master.head(10), use_container_width=True)
@@ -1361,6 +1520,43 @@ elif main_section == "📊 Milestone 1: Data Preparation":
         
         # Fill any remaining NaN with 0 (for cases where no fill was possible)
         master[numeric_cols] = master[numeric_cols].fillna(0)
+
+        record_stage(
+            stage_id="m1_master",
+            title="Milestone 1 · Task 8-9: Master DataFrame",
+            objective="Merge daily activity, hourly step totals, daily sleep minutes, and daily heart-rate aggregates into a single master dataframe.",
+            method="Left joins on (Id, date) followed by replacing 0 with NaN (excluding Id), global ffill -> bfill, and fillna(0).",
+            params={
+                "join_keys": ["Id", date_col],
+                "join_type": "left",
+                "merges_used": [
+                    "HourlyStepsTotal (sum of hourly StepTotal)",
+                    "DailySleepMinutes (sum of minuteSleep value)",
+                    "AvgHeartRate, MaxHeartRate, MinHeartRate (mean/max/min of HR Value)",
+                ],
+                "imputation_order": "0 -> NaN (except Id) -> ffill() -> bfill() -> fillna(0)",
+            },
+            metrics={
+                "original_daily_rows": int(len(daily)),
+                "rows_after_hourly_merge": int(_rows_after_hourly_merge),
+                "columns_added_after_hourly_merge": int(_cols_added_step8),
+                "final_shape": {"rows": int(master.shape[0]), "columns": int(master.shape[1])},
+                "total_columns_added": int(master.shape[1] - daily.shape[1]),
+                "added_columns": ["HourlyStepsTotal", "DailySleepMinutes", "AvgHeartRate", "MaxHeartRate", "MinHeartRate"],
+                "missing_counts_before_fill": _missing_before_fill,
+                "zero_counts_turned_nan_before_fill": _zeros_before_fill,
+                "missing_counts_after_fill": int(master.isna().sum().sum()),
+            },
+            observations=[
+                f"Merged {len(daily)} daily rows into a master table of shape {master.shape[0]} × {master.shape[1]} ({master.shape[1] - daily.shape[1]} columns added).",
+                f"After ffill -> bfill -> fillna(0), remaining NaNs: {int(master.isna().sum().sum())}.",
+            ],
+            tables={"master_sample": master.head(5)},
+            caveats=[
+                "Zeros are turned into NaN and forward/back-filled globally across all rows rather than per user (Id), so values at user boundaries can bleed between users."
+            ],
+        )
+        render_stage_chatbot("m1_master")
 
 # --- MILESTONE 2: ML PIPELINE ---
 elif main_section == "🤖 Milestone 2: ML Pipeline":
@@ -1482,6 +1678,49 @@ elif main_section == "🤖 Milestone 2: ML Pipeline":
                 # Statistics summary
                 st.markdown("#### Feature Statistics Summary")
                 st.dataframe(features.describe(), use_container_width=True)
+
+                record_stage(
+                    stage_id="m2_tsfresh",
+                    title="Milestone 2 · Task 10-12: TSFresh Features",
+                    objective="Extract summary time-series features from each user's heart-rate sequence using TSFresh.",
+                    method="tsfresh.extract_features with MinimalFCParameters, fillna(0), MinMaxScaler normalization for heatmap/matrix scaling, and correlation matrix on top 15 features by variance.",
+                    params={
+                        "fc_parameters": "MinimalFCParameters",
+                        "column_id": "id",
+                        "column_sort": "time",
+                        "heatmap_normalization": "MinMaxScaler (0-1)",
+                        "correlation_top_n_by_variance": min(15, len(top_15_features)),
+                    },
+                    metrics={
+                        "features_shape": {"users": int(features.shape[0]), "features": int(features.shape[1])},
+                        "overall_feature_mean": round(float(features.mean().mean()), 4),
+                        "overall_feature_std": round(float(features.std().mean()), 4),
+                        "feature_columns": features.columns.tolist(),
+                        "feature_column_meanings": {
+                            "sum_values": "Total sum of heart-rate readings for the user",
+                            "median": "50th percentile heart-rate value",
+                            "mean": "Arithmetic mean heart-rate value",
+                            "length": "Number of heart-rate observations for the user",
+                            "standard_deviation": "Spread around the user's mean heart rate",
+                            "variance": "Squared standard deviation of heart rate",
+                            "root_mean_square": "Quadratic mean (sqrt of mean squared HR)",
+                            "maximum": "Highest recorded heart-rate reading",
+                            "absolute_maximum": "Largest absolute heart-rate reading",
+                            "minimum": "Lowest recorded heart-rate reading",
+                        },
+                    },
+                    observations=[
+                        f"Extracted {features.shape[1]} MinimalFCParameters features across {features.shape[0]} users.",
+                        f"Mean of feature means: {features.mean().mean():.2f}; mean of feature std devs: {features.std().mean():.2f}.",
+                        "MinMaxScaler maps each feature into [0, 1] so features of very different scales (e.g. length vs mean HR) are visually comparable in heatmaps.",
+                    ],
+                    tables={"feature_stats_top10": feature_stats.head(10)},
+                    caveats=[
+                        "MinimalFCParameters produces only a small set of baseline summary statistics per user."
+                    ],
+                )
+
+        render_stage_chatbot("m2_tsfresh")
                 
     
         st.markdown("""
@@ -1954,6 +2193,82 @@ elif main_section == "🤖 Milestone 2: ML Pipeline":
                 st.markdown("#### Message from Prophet Model")
                 st.info("✨ Prophet successfully identified trends and seasonality in your fitness data. Use these forecasts to set realistic health goals and track progress!")
 
+                def _forecast_summary(hist_df, fc_df, settings_dict, unit_label):
+                    future_fc = fc_df[fc_df["ds"] > hist_df["ds"].max()]
+                    last_actual_val = float(hist_df["y"].iloc[-1])
+                    first_fc_val = float(future_fc["yhat"].iloc[0])
+                    last_fc_val = float(future_fc["yhat"].iloc[-1])
+                    pct_change = ((last_fc_val - last_actual_val) / last_actual_val * 100) if last_actual_val > 0 else 0.0
+                    direction = "upward" if last_fc_val > first_fc_val else ("downward" if last_fc_val < first_fc_val else "flat")
+                    return {
+                        "status": "forecasted",
+                        "unit": unit_label,
+                        "historical_points": int(len(hist_df)),
+                        "horizon_days": 30,
+                        "settings": settings_dict,
+                        "last_actual": round(last_actual_val, 2),
+                        "forecast_start_yhat": round(first_fc_val, 2),
+                        "forecast_end_yhat": round(last_fc_val, 2),
+                        "forecast_range": {
+                            "min_yhat": round(float(future_fc["yhat"].min()), 2),
+                            "max_yhat": round(float(future_fc["yhat"].max()), 2),
+                        },
+                        "next_7d_mean": round(float(future_fc.head(7)["yhat"].mean()), 2),
+                        "trend_direction": direction,
+                        "trend_change_pct_vs_last_actual": round(pct_change, 2),
+                    }
+
+                _series_results = {
+                    "steps": _forecast_summary(forecast_data_steps, forecast_steps, {"interval_width": 0.80, "daily_seasonality": "auto"}, "steps"),
+                    "calories": _forecast_summary(forecast_data_cal, forecast_cal, {"interval_width": 0.80, "daily_seasonality": "auto"}, "kcal"),
+                    "active_minutes": _forecast_summary(forecast_data_active, forecast_active, {"interval_width": 0.80, "daily_seasonality": "auto"}, "minutes"),
+                }
+                _skipped_series = []
+                if sleep_forecast_success and len(forecast_data_sleep) > 0:
+                    _series_results["sleep"] = _forecast_summary(
+                        forecast_data_sleep,
+                        forecast_sleep,
+                        {"interval_width": 0.85, "daily_seasonality": False, "changepoint_prior_scale": 0.01},
+                        "minutes",
+                    )
+                else:
+                    _series_results["sleep"] = {"status": "skipped", "reason": "Fewer than 8 unique sleep dates or missing sleep date column"}
+                    _skipped_series.append("sleep")
+
+                if hr_forecast_success and len(forecast_data_hr) > 0:
+                    _series_results["heart_rate"] = _forecast_summary(
+                        forecast_data_hr,
+                        forecast_hr,
+                        {"interval_width": 0.85, "daily_seasonality": False},
+                        "BPM",
+                    )
+                else:
+                    _series_results["heart_rate"] = {"status": "skipped", "reason": "Fewer than 8 days of heart-rate data or missing Time/Value columns"}
+                    _skipped_series.append("heart_rate")
+
+                record_stage(
+                    stage_id="m2_prophet",
+                    title="Milestone 2 · Task 13-17: Prophet Forecasting",
+                    objective="Forecast daily steps, calories, very active minutes, sleep duration, and average heart rate for the next 30 days.",
+                    method="Facebook/Meta Prophet additive time-series models fit per aggregated daily series with make_future_dataframe(periods=30).",
+                    params={
+                        "horizon_days": 30,
+                        "steps_calories_active_settings": "Prophet() defaults (interval_width=0.80, daily_seasonality='auto')",
+                        "sleep_settings": {"interval_width": 0.85, "daily_seasonality": False, "changepoint_prior_scale": 0.01},
+                        "heart_rate_settings": {"interval_width": 0.85, "daily_seasonality": False},
+                    },
+                    metrics={
+                        "series_forecasts": _series_results,
+                        "skipped_series": _skipped_series,
+                    },
+                    observations=[
+                        f"Generated 30-day Prophet forecasts; skipped series: {', '.join(_skipped_series) if _skipped_series else 'none'}.",
+                        f"Steps 30-day end forecast: {_series_results['steps']['forecast_end_yhat']:.0f} ({_series_results['steps']['trend_direction']}); Calories: {_series_results['calories']['forecast_end_yhat']:.0f}.",
+                    ],
+                )
+
+        render_stage_chatbot("m2_prophet")
+
     
     # Task 18-20: Clustering Prep
     elif milestone2_task == "3️⃣  Task 18-20: Clustering Prep":
@@ -1996,6 +2311,38 @@ elif main_section == "🤖 Milestone 2: ML Pipeline":
             st.dataframe(X_scaled_df.head(10), use_container_width=True)
             
             st.success("✅ Data prepared and scaled successfully")
+
+            _feat_cols = ["TotalSteps", "Calories", "VeryActiveMinutes", "FairlyActiveMinutes", "LightlyActiveMinutes", "SedentaryMinutes"]
+            record_stage(
+                stage_id="m2_cluster_prep",
+                title="Milestone 2 · Task 18-20: Clustering Prep",
+                objective="Compute per-user mean feature vectors and standardize them for clustering.",
+                method="Group daily activity by Id taking column means across 6 activity features, then apply StandardScaler.",
+                params={"groupby": "Id", "aggregation": "mean", "features": _feat_cols, "scaler": "StandardScaler"},
+                metrics={
+                    "n_users": int(X.shape[0]),
+                    "n_features": int(X.shape[1]),
+                    "features": _feat_cols,
+                    "before_scaling": {
+                        c: {"mean": round(float(cluster_features[c].mean()), 2), "std": round(float(cluster_features[c].std(ddof=0)), 2)}
+                        for c in _feat_cols
+                    },
+                    "after_scaling": {
+                        c: {"mean": round(float(X_scaled_df[c].mean()), 4), "std": round(float(X_scaled_df[c].std(ddof=0)), 4)}
+                        for c in _feat_cols
+                    },
+                },
+                observations=[
+                    f"Prepared {X.shape[0]} user profiles across {X.shape[1]} features.",
+                    "StandardScaler centered every feature to ~0.0 mean and ~1.0 standard deviation so high-magnitude features like Steps do not dominate Euclidean distances.",
+                ],
+                tables={
+                    "per_user_means_sample": cluster_features.head(10),
+                    "scaled_sample": X_scaled_df.head(5),
+                },
+            )
+
+        render_stage_chatbot("m2_cluster_prep")
     
     # Task 21-22: KMeans & DBSCAN
     elif milestone2_task == "4️⃣  Task 21-22: KMeans & DBSCAN":
@@ -2634,6 +2981,47 @@ elif main_section == "🤖 Milestone 2: ML Pipeline":
                         <div class='metric-label'>🖱️ Rotate • Zoom • Pan to Explore</div>
                     </div>
                     """, unsafe_allow_html=True)
+
+            _tables_m2_kd = {
+                "kmeans_cluster_means": heatmap_data.reset_index().round(2),
+                "agreement_crosstab": cross_cluster.reset_index(),
+            }
+            if n_anomalies > 0:
+                _tables_m2_kd["dbscan_noise_users"] = cluster_features.iloc[dbscan_labels == -1][["Id", "TotalSteps", "Calories", "VeryActiveMinutes"]].head(10)
+
+            record_stage(
+                stage_id="m2_kmeans_dbscan",
+                title="Milestone 2 · Task 21-22: KMeans & DBSCAN",
+                objective="Cluster users with KMeans (k=3) and DBSCAN, evaluate k via elbow & silhouette scores, and compare algorithm agreement.",
+                method="StandardScaler on 6 per-user daily mean features, KMeans(n_clusters=3, random_state=42), DBSCAN(eps=1.5, min_samples=2), silhouette/elbow sweep over k=2..9, and PCA 2D/3D projections.",
+                params={"kmeans_k": 3, "kmeans_random_state": 42, "k_sweep_range": [int(k) for k in K_range], "dbscan_eps": 1.5, "dbscan_min_samples": 2},
+                metrics={
+                    "n_users": int(len(cluster_features)),
+                    "kmeans_cluster_sizes": {f"Cluster {int(k)}": int(v) for k, v in kmeans_counts.items()},
+                    "silhouette_scores_by_k": {f"k={int(k)}": round(float(s), 4) for k, s in zip(K_range, silhouette_scores)},
+                    "inertias_by_k": {f"k={int(k)}": round(float(iner), 2) for k, iner in zip(K_range, inertias)},
+                    "elbow_k": int(elbow_k),
+                    "best_silhouette_k": int(best_silhouette_k),
+                    "best_silhouette_score": round(float(silhouette_scores[best_silhouette_idx]), 4),
+                    "dbscan_clusters_found": int(n_clusters_dbscan),
+                    "dbscan_noise_points_label_minus1": int(n_anomalies),
+                    "dbscan_group_counts": {("Noise (-1)" if int(k) == -1 else f"Cluster {int(k)}"): int(v) for k, v in dbscan_counts.items()},
+                    "pca_2d_explained_variance_pct": round(float(pca_2d.explained_variance_ratio_.sum() * 100), 2),
+                    "pca_3d_explained_variance_pct": round(float(pca_3d.explained_variance_ratio_[:3].sum() * 100), 2),
+                    "kmeans_vs_dbscan_label_agreement_pct": round(float(agreement), 2),
+                },
+                observations=[
+                    f"KMeans (k=3) produced cluster sizes {dict((int(k), int(v)) for k, v in kmeans_counts.items())}; best silhouette across k=2..9 was k={best_silhouette_k} ({silhouette_scores[best_silhouette_idx]:.3f}), elbow at k={elbow_k}.",
+                    f"DBSCAN (eps=1.5, min_samples=2) found {n_clusters_dbscan} cluster(s) and {n_anomalies} noise/anomaly point(s) (label -1).",
+                    f"PCA 2D explains {pca_2d.explained_variance_ratio_.sum()*100:.1f}% variance; PCA 3D explains {pca_3d.explained_variance_ratio_[:3].sum()*100:.1f}%; direct label match rate is {agreement:.1f}%.",
+                ],
+                tables=_tables_m2_kd,
+                caveats=[
+                    "The dataset has very few users, so clusters, DBSCAN noise points (-1), and silhouette scores are sensitive to settings; KMeans uses a fixed k=3."
+                ],
+            )
+
+        render_stage_chatbot("m2_kmeans_dbscan")
     
     # Task 23-26: Dimensionality Reduction
     elif milestone2_task == "5️⃣  Task 23-26: Dimensionality Reduction":
@@ -2691,6 +3079,36 @@ elif main_section == "🤖 Milestone 2: ML Pipeline":
                                          labels={"color": "Cluster", "x": "t-SNE 1", "y": "t-SNE 2"},
                                          height=500)
                     st.plotly_chart(fig_tsne, use_container_width=True)
+
+                _tsne_perp = int(min(30, len(X_scaled) - 1))
+                record_stage(
+                    stage_id="m2_dimred",
+                    title="Milestone 2 · Task 23-26: Dimensionality Reduction (PCA & t-SNE)",
+                    objective="Project 6D standardized user profiles into 2D using linear PCA and non-linear t-SNE.",
+                    method="StandardScaler + KMeans(k=3, random_state=42) for color labels; PCA(n_components=2) and TSNE(n_components=2, random_state=42, perplexity=min(30, n-1)).",
+                    params={
+                        "n_components": 2,
+                        "tsne_perplexity": _tsne_perp,
+                        "tsne_random_state": 42,
+                        "kmeans_k_for_colors": 3,
+                    },
+                    metrics={
+                        "n_points": int(len(X_scaled)),
+                        "pca_pc1_explained_variance_pct": round(float(pca.explained_variance_ratio_[0] * 100), 2),
+                        "pca_pc2_explained_variance_pct": round(float(pca.explained_variance_ratio_[1] * 100), 2),
+                        "pca_total_explained_variance_pct": round(float(sum(pca.explained_variance_ratio_) * 100), 2),
+                        "kmeans_cluster_counts": {f"Cluster {int(k)}": int(v) for k, v in pd.Series(labels).value_counts().sort_index().items()},
+                    },
+                    observations=[
+                        f"PCA captures {pca.explained_variance_ratio_[0]*100:.1f}% (PC1) + {pca.explained_variance_ratio_[1]*100:.1f}% (PC2) = {sum(pca.explained_variance_ratio_)*100:.1f}% total variance across {len(X_scaled)} users.",
+                        f"t-SNE used perplexity={_tsne_perp} to preserve local neighborhoods among the {len(X_scaled)} points, whereas PCA preserves global linear variance.",
+                    ],
+                    caveats=[
+                        "The dataset has very few users, so t-SNE layouts are sensitive to perplexity and settings, and point colors reflect fixed k=3 KMeans."
+                    ],
+                )
+
+        render_stage_chatbot("m2_dimred")
     
     # Task 27: Cluster Profiling
     elif milestone2_task == "6️⃣  Task 27: Cluster Profiling":
@@ -2827,6 +3245,63 @@ elif main_section == "🤖 Milestone 2: ML Pipeline":
                 st.dataframe(cluster_data[feature_list].describe().T, use_container_width=True)
                 
                 st.markdown("---")
+
+            _cluster_profiles_list = []
+            for _cid in sorted(set(labels)):
+                _cdata = cluster_features[cluster_features['Cluster'] == _cid]
+                _mean_steps = float(_cdata['TotalSteps'].mean())
+                _mean_va = float(_cdata['VeryActiveMinutes'].mean())
+                if _mean_steps > 10000 and _mean_va > 30:
+                    _lbl = "Very Active Group"
+                    _rule = "mean TotalSteps > 10000 and mean VeryActiveMinutes > 30"
+                elif _mean_steps > 5000:
+                    _lbl = "Moderately Active"
+                    _rule = "mean TotalSteps > 5000 (not meeting Very Active criteria)"
+                else:
+                    _lbl = "Sedentary Group"
+                    _rule = "mean TotalSteps <= 5000"
+                _cluster_profiles_list.append({
+                    "cluster_id": int(_cid),
+                    "user_count": int(len(_cdata)),
+                    "mean_steps": round(_mean_steps, 1),
+                    "mean_calories": round(float(_cdata['Calories'].mean()), 1),
+                    "mean_very_active_min": round(_mean_va, 1),
+                    "mean_fairly_active_min": round(float(_cdata['FairlyActiveMinutes'].mean()), 1),
+                    "mean_lightly_active_min": round(float(_cdata['LightlyActiveMinutes'].mean()), 1),
+                    "mean_sedentary_min": round(float(_cdata['SedentaryMinutes'].mean()), 1),
+                    "assigned_label": _lbl,
+                    "rule_applied": _rule,
+                })
+
+            record_stage(
+                stage_id="m2_profiling",
+                title="Milestone 2 · Task 27: Cluster Profiling",
+                objective="Compute per-cluster averages and classify clusters into activity-level profiles.",
+                method="StandardScaler + KMeans(n_clusters=3, random_state=42) on 6 per-user daily mean features, followed by rule-based activity labeling.",
+                params={
+                    "kmeans_k": 3,
+                    "labeling_rules": [
+                        "Very Active Group: mean TotalSteps > 10000 and mean VeryActiveMinutes > 30",
+                        "Moderately Active: mean TotalSteps > 5000",
+                        "Sedentary Group: otherwise (mean TotalSteps <= 5000)",
+                    ],
+                },
+                metrics={
+                    "total_users": int(len(cluster_features)),
+                    "n_clusters": int(len(_cluster_profiles_list)),
+                    "clusters": _cluster_profiles_list,
+                },
+                observations=[
+                    f"Profiled {len(_cluster_profiles_list)} KMeans clusters across {len(cluster_features)} users.",
+                    "; ".join(f"Cluster {c['cluster_id']}: {c['user_count']} users -> {c['assigned_label']} ({c['mean_steps']:.0f} steps, {c['mean_very_active_min']:.0f} very-active min)" for c in _cluster_profiles_list),
+                ],
+                tables={"cluster_profiles": _cluster_profiles_list},
+                caveats=[
+                    "The dataset has very few users and uses a fixed k=3, so cluster membership and profile averages are sensitive to settings."
+                ],
+            )
+
+        render_stage_chatbot("m2_profiling")
 
 # --- USER HEALTH INSIGHTS ---
 elif main_section == "👤 User Health Insights":
@@ -3484,16 +3959,49 @@ elif main_section == "🔍 Milestone 3: Anomaly Detection":
                             # Anomalies details table
                             if len(anomalies) > 0:
                                 st.markdown("#### 🚨 Detected Anomalies Details")
-                                anomaly_details = anomalies[[' ds', 'y', 'residual', 'residual_zscore']].copy()
+                                anomaly_details = anomalies[['ds', 'y', 'residual', 'residual_zscore']].copy()
                                 anomaly_details.columns = ['Date', 'HR (BPM)', 'Residual', 'Z-Score']
                                 anomaly_details['Date'] = anomaly_details['Date'].dt.strftime('%Y-%m-%d')
                                 st.dataframe(anomaly_details.reset_index(drop=True), use_container_width=True, hide_index=True)
+
+                            record_stage(
+                                stage_id="m3_residual",
+                                title="Milestone 3 · Task 28-30: Model Residuals Anomaly",
+                                objective="Detect unusual daily heart-rate days using Prophet model prediction residuals (> 2σ).",
+                                method="Aggregate heart rate to daily mean (Value > 0), fit Prophet(interval_width=0.85, daily_seasonality=False), compute residuals (actual - yhat), and flag |residual - mean| > 2.0 * std.",
+                                params={
+                                    "model": "Prophet",
+                                    "interval_width": 0.85,
+                                    "daily_seasonality": False,
+                                    "zscore_threshold": float(threshold),
+                                    "min_days_required": 10,
+                                },
+                                metrics={
+                                    "total_days": int(len(hr_daily)),
+                                    "anomalies_found": int(anomaly_count),
+                                    "anomaly_pct": round(float(anomaly_pct), 2),
+                                    "residual_mean": round(float(residual_mean), 4),
+                                    "residual_std": round(float(residual_std), 4),
+                                    "upper_residual_threshold": round(float(upper_threshold), 4),
+                                    "lower_residual_threshold": round(float(lower_threshold), 4),
+                                    "daily_hr_mean_bpm": round(float(hr_daily['y'].mean()), 2),
+                                    "daily_hr_min_bpm": round(float(hr_daily['y'].min()), 2),
+                                    "daily_hr_max_bpm": round(float(hr_daily['y'].max()), 2),
+                                },
+                                observations=[
+                                    f"Analyzed {len(hr_daily)} daily heart-rate points and flagged {anomaly_count} anomaly day(s) ({anomaly_pct:.1f}%) exceeding ±{threshold:.1f}σ.",
+                                    f"Residual mean={residual_mean:.2f}, std={residual_std:.2f} (bounds [{lower_threshold:.2f}, {upper_threshold:.2f}]).",
+                                ],
+                                tables={"residual_anomalies_sample": anomaly_details.head(10)} if len(anomalies) > 0 else {},
+                            )
                         else:
                             st.warning("⚠️ Need at least 10 days of heart rate data for residual analysis")
                     else:
                         st.error("❌ Heart rate data not available")
                 except Exception as e:
                     st.error(f"Error in residual analysis: {str(e)}")
+
+        render_stage_chatbot("m3_residual")
     
     # Task 31-33: Threshold-Based Anomaly Detection
     elif milestone3_task == "2️⃣  Task 31-33: Threshold Violations":
@@ -3633,9 +4141,31 @@ elif main_section == "🔍 Milestone 3: Anomaly Detection":
                         )
                     else:
                         st.success("✅ No threshold violations detected! All metrics within normal ranges.")
+
+                    _high_sev = int(len(anomalies_df[anomalies_df['Severity'] >= 2])) if len(anomalies_df) > 0 else 0
+                    _anom_pct = round(float((len(anomalies_df) / len(daily)) * 100), 2) if len(daily) > 0 else 0.0
+                    record_stage(
+                        stage_id="m3_threshold",
+                        title="Milestone 3 · Task 31-33: Threshold Violations",
+                        objective="Flag daily activity rows that violate predefined step, calorie, active-minute, or sedentary-minute thresholds.",
+                        method="Row-by-row rule checks on daily activity against fixed upper/lower health thresholds, ranked by number of triggered warnings (Severity).",
+                        params={"thresholds": thresholds},
+                        metrics={
+                            "total_days_analyzed": int(len(daily)),
+                            "violation_rows": int(len(anomalies_df)),
+                            "high_severity_rows_gte2": _high_sev,
+                            "anomaly_pct": _anom_pct,
+                        },
+                        observations=[
+                            f"Scanned {len(daily)} daily rows and found {len(anomalies_df)} rows with threshold violations ({_anom_pct:.1f}%), including {_high_sev} high-severity (>=2 rules) rows.",
+                        ],
+                        tables={"top_threshold_violations": anomalies_df[['Date', 'Steps', 'Calories', 'VeryActive', 'Sedentary', 'Warnings', 'Severity']].head(10)} if len(anomalies_df) > 0 else {},
+                    )
                         
                 except Exception as e:
                     st.error(f"Error in threshold analysis: {str(e)}")
+
+        render_stage_chatbot("m3_threshold")
     
     # Task 34-35: Outlier Cluster Based Anomaly Detection
     elif milestone3_task == "3️⃣  Task 34-35: Outlier Cluster Detection":
@@ -3860,9 +4390,52 @@ elif main_section == "🔍 Milestone 3: Anomaly Detection":
                             st.warning(f"👤 User {int(user_id)}: {' | '.join(reason)}")
                     else:
                         st.success("✅ No outliers detected! All users follow normal activity patterns.")
+
+                    _profile_comp = {}
+                    if len(anomaly_df) > 0 and len(normal_users) > 0:
+                        _profile_comp = {
+                            "anomalous_avg": {
+                                "TotalSteps": round(float(anom_avg['TotalSteps']), 1),
+                                "Calories": round(float(anom_avg['Calories']), 1),
+                                "VeryActiveMinutes": round(float(anom_avg['VeryActiveMinutes']), 1),
+                                "SedentaryMinutes": round(float(anom_avg['SedentaryMinutes']), 1),
+                            },
+                            "normal_avg": {
+                                "TotalSteps": round(float(normal_avg['TotalSteps']), 1),
+                                "Calories": round(float(normal_avg['Calories']), 1),
+                                "VeryActiveMinutes": round(float(normal_avg['VeryActiveMinutes']), 1),
+                                "SedentaryMinutes": round(float(normal_avg['SedentaryMinutes']), 1),
+                            },
+                        }
+                    record_stage(
+                        stage_id="m3_dbscan",
+                        title="Milestone 3 · Task 34-35: Outlier Cluster Detection",
+                        objective="Identify users with unusual overall activity patterns via DBSCAN clustering (noise label -1).",
+                        method="Aggregate 6 daily activity features by user Id mean, standardize with StandardScaler, run DBSCAN(eps=1.5, min_samples=2), and visualize in 2D PCA space.",
+                        params={"eps": 1.5, "min_samples": 2, "scaler": "StandardScaler", "features": ["TotalSteps", "Calories", "VeryActiveMinutes", "FairlyActiveMinutes", "LightlyActiveMinutes", "SedentaryMinutes"]},
+                        metrics={
+                            "total_users": int(len(cluster_features)),
+                            "normal_clusters": int(n_clusters),
+                            "outliers_count": int(n_anomalies),
+                            "outlier_pct": round(float(anomaly_pct), 2),
+                            "pca_pc1_variance_pct": round(float(pca.explained_variance_ratio_[0] * 100), 2),
+                            "pca_pc2_variance_pct": round(float(pca.explained_variance_ratio_[1] * 100), 2),
+                            "profile_comparison": _profile_comp,
+                        },
+                        observations=[
+                            f"DBSCAN (eps=1.5, min_samples=2) grouped {len(cluster_features)} users into {n_clusters} normal cluster(s) and flagged {n_anomalies} outlier user(s) ({anomaly_pct:.1f}%).",
+                            f"2D PCA projection explains {(pca.explained_variance_ratio_[0] + pca.explained_variance_ratio_[1])*100:.1f}% of variance.",
+                        ],
+                        tables={"outlier_users_sample": anom_display.head(10)} if len(anomaly_df) > 0 else {},
+                        caveats=[
+                            "The dataset has very few users, so DBSCAN outlier counts (label -1) are sensitive to eps=1.5 and min_samples=2."
+                        ],
+                    )
                         
                 except Exception as e:
                     st.error(f"Error in cluster-based analysis: {str(e)}")
+
+        render_stage_chatbot("m3_dbscan")
 
 # ============================================================================
 # MILESTONE 4: DASHBOARD EVALUATION 
@@ -3992,6 +4565,29 @@ elif main_section == "📊 Milestone 4: Dashboard Evaluation":
             st.metric("🤖 ML Models", "Trained" if data_ready else "Pending")
         with col_status4:
             st.metric("🔍 Anomalies Detected", "Ready" if data_ready else "Pending")
+
+        record_stage(
+            stage_id="m4_workflow",
+            title="Milestone 4 · Feature 1: Workflow Diagram & Overview",
+            objective="Display the end-to-end 6-stage FitPulse pipeline diagram and overall dashboard readiness indicators.",
+            method="Static Plotly pipeline flowchart and expandable step descriptions tied to data_ready status.",
+            params={"pipeline_stages": stages},
+            metrics={
+                "data_loaded": bool(data_ready),
+                "preprocessing_status": "Complete" if data_ready else "Pending",
+                "ml_models_status": "Trained" if data_ready else "Pending",
+                "anomaly_detection_status": "Ready" if data_ready else "Pending",
+                "stage_count": len(stages),
+            },
+            observations=[
+                f"Displayed the {len(stages)}-stage FitPulse workflow ({', '.join(stages)}).",
+                f"Dashboard status reflects data_ready={bool(data_ready)}.",
+            ],
+            caveats=[
+                "Dashboard status badges ('Preprocessing: Complete', 'ML Models: Trained', 'Anomalies Detected: Ready') are static indicators tied to data_ready rather than verifying individual Milestone 2/3 button executions."
+            ],
+        )
+        render_stage_chatbot("m4_workflow")
     
     # File Upload Section
     elif m4_task == "2️⃣  File Upload & Validation":
@@ -4029,6 +4625,7 @@ elif main_section == "📊 Milestone 4: Dashboard Evaluation":
             
             # Data validation section
             st.markdown("#### ✔️ Data Validation Results")
+            _m4_validated_files = []
             for file in uploaded_files:
                 try:
                     df = pd.read_csv(file)
@@ -4046,11 +4643,42 @@ elif main_section == "📊 Milestone 4: Dashboard Evaluation":
                         
                         st.write("**Column Names:**")
                         st.write(", ".join(df.columns.tolist()))
+
+                    _m4_validated_files.append({
+                        "file_name": file.name,
+                        "rows": int(len(df)),
+                        "columns": int(len(df.columns)),
+                        "size_kb": round(float(file.size / 1024), 2),
+                        "column_names": df.columns.tolist(),
+                        "checks": {k: bool(v) for k, v in validation_results.items()},
+                    })
                     
                 except Exception as e:
                     st.error(f"❌ Validation failed for {file.name}: {str(e)}")
+
+            if _m4_validated_files:
+                record_stage(
+                    stage_id="m4_upload",
+                    title="Milestone 4 · Feature 2: File Upload & Validation",
+                    objective="Inspect uploaded CSV files and run structural validation checks.",
+                    method="Read each uploaded CSV with pandas.read_csv, measure dimensions/file size, and evaluate row, column, non-null first-column, and date-format checks.",
+                    params={"accepted_type": "csv", "accept_multiple_files": True},
+                    metrics={
+                        "uploaded_files_count": int(len(uploaded_files)),
+                        "validated_files_count": int(len(_m4_validated_files)),
+                        "validated_files": _m4_validated_files,
+                    },
+                    observations=[
+                        f"Validated {len(_m4_validated_files)} of {len(uploaded_files)} uploaded CSV file(s).",
+                    ],
+                    caveats=[
+                        "DEMO/hard-coded check: '✅ Valid Date Format' is hard-coded to True in this validation preview rather than actually parsing date columns."
+                    ],
+                )
         else:
             st.info("👉 Start by uploading CSV files from your Fitbit device exports")
+
+        render_stage_chatbot("m4_upload")
     
     # Alerts Section
     elif m4_task == "3️⃣  Alerts & Monitoring":
@@ -4115,6 +4743,33 @@ elif main_section == "📊 Milestone 4: Dashboard Evaluation":
             with col_action2:
                 if st.button("🔔 Push Notifications", use_container_width=True):
                     st.success("✅ Push notifications sent successfully!")
+
+            record_stage(
+                stage_id="m4_alerts",
+                title="Milestone 4 · Feature 3: Alerts & Monitoring",
+                objective="Preview real-time alert KPIs, alert log table, filters, and notification triggers.",
+                method="Static demo alert dashboard with severity KPI cards, 4-row sample alert table, multiselect/date filters, and simulated email/push buttons.",
+                params={
+                    "selected_severity_filter": severity_filter,
+                    "selected_alert_type_filter": alert_type_filter,
+                },
+                metrics={
+                    "demo_high_severity": 12,
+                    "demo_medium_severity": 8,
+                    "demo_low_severity": 15,
+                    "demo_resolved": 23,
+                    "demo_table_rows": int(len(alerts_df)),
+                },
+                observations=[
+                    "Displayed DEMO alert counts (12 High, 8 Medium, 15 Low, 23 Resolved) and 4 sample alert entries.",
+                ],
+                tables={"demo_alerts_table": alerts_df},
+                caveats=[
+                    "DEMO/hard-coded data: Alert counts, the alert details table (Users 101–104, dates 2024-03-30 to 2024-04-02), and email/push notification buttons are static demo placeholders, not computed from the uploaded Fitbit dataset."
+                ],
+            )
+
+        render_stage_chatbot("m4_alerts")
     
     # Report Generation Section
     elif m4_task == "4️⃣  Report Generation & Download":
@@ -4192,6 +4847,33 @@ elif main_section == "📊 Milestone 4: Dashboard Evaluation":
                             - Peak activity hours: 6-8 AM and 5-7 PM
                             - Correlation found between sleep and daily activity
                             """)
+
+                record_stage(
+                    stage_id="m4_reports",
+                    title="Milestone 4 · Feature 4: Report Generation & Download",
+                    objective="Configure and preview summary health anomaly reports with export controls.",
+                    method="Interactive report configuration form generating a preview (Executive Summary, Key Metrics, Detailed Analysis) with simulated download buttons and report history.",
+                    params={
+                        "report_type": report_type,
+                        "date_from": str(date_from),
+                        "date_to": str(date_to),
+                        "include_charts": bool(include_charts),
+                        "include_data": bool(include_data),
+                        "user_selection": user_selection,
+                    },
+                    metrics={
+                        "demo_average_steps": 8453,
+                        "demo_anomalies_found": 47,
+                        "demo_health_score": "7.8/10",
+                        "demo_active_minutes": 124,
+                    },
+                    observations=[
+                        f"Generated DEMO preview for '{report_type}' ({date_from} to {date_to}).",
+                    ],
+                    caveats=[
+                        "DEMO/hard-coded data: Preview metrics (8,453 steps, 47 anomalies, 7.8/10 health score, 124 active minutes), analysis highlights, user list (User 1–10), PDF/Excel/CSV download messages, and recent reports history are static demo placeholders."
+                    ],
+                )
             
             # Download options
             st.markdown("#### 💾 Download Report")
@@ -4243,6 +4925,8 @@ elif main_section == "📊 Milestone 4: Dashboard Evaluation":
             })
             
             st.dataframe(reports_history, use_container_width=True, hide_index=True)
+
+        render_stage_chatbot("m4_reports")
 
 
 
