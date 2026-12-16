@@ -281,7 +281,7 @@ st.markdown("""
 
 @st.cache_data
 def load_default_data():
-    """Load default Fitbit Files - Optimized version"""
+    """Load default Watch Files - Optimized version"""
     if OPTIMIZATION_ENABLED:
         return load_default_data_optimized()
     else:
@@ -422,7 +422,7 @@ st.markdown(
 # File upload section with enhanced styling
 st.markdown("""
     <div class='section-card'>
-        <h2>📁 Upload Your Fitbit Data Files</h2>
+        <h2>📁 Upload Your Watch Data</h2>
         <p>Upload all 5 CSV files • </p>
     </div>
 """, unsafe_allow_html=True)
@@ -868,7 +868,7 @@ if uploaded_files:
             
             data_ready = True
         else:
-            st.error("❌ Error processing files. Please check file formats and ensure they match Fitbit format.")
+            st.error("❌ Error processing files. Please check file formats and ensure they match watch data format.")
             data_ready = False
     else:
         missing = []
@@ -930,7 +930,7 @@ if not data_ready:
     <div style='background: linear-gradient(135deg, rgba(255, 152, 0, 0.15) 0%, rgba(255, 167, 38, 0.15) 100%);
                 border-left: 4px solid #FF9800; padding: 15px; border-radius: 8px;'>
         <strong>⏳ Getting Started</strong><br>
-        <small>Upload your Fitbit CSV files in the section above to unlock the full analysis dashboard.</small>
+        <small>Upload your watch CSV files in the section above to unlock the full analysis dashboard.</small>
     </div>
     """, unsafe_allow_html=True)
     main_section = None
@@ -1215,7 +1215,7 @@ elif main_section == "📊 Milestone 1: Data Preparation":
             record_stage(
                 stage_id="m1_load",
                 title="Milestone 1 · Task 1-2: Load & Preview Files",
-                objective="Load all 5 Fitbit CSV datasets and inspect shapes, columns, and sample previews.",
+                objective="Load all 5 watch CSV datasets and inspect shapes, columns, and sample previews.",
                 method="CSV ingestion via pandas.read_csv for daily activity, hourly steps, hourly intensities, sleep, and heart rate.",
                 params={"datasets_expected": 5, "ui_preview_rows": 10},
                 metrics={
@@ -1999,7 +1999,7 @@ elif main_section == "🤖 Milestone 2: ML Pipeline":
                                            annotation_text="Ideal (9h)", annotation_position="right")
                         
                         fig_sleep.update_layout(
-                            title="<b>🌙 30-Day Sleep Duration Forecast</b><br><sub>Real Fitbit Data with Health Guidelines</sub>", 
+                            title="<b>🌙 30-Day Sleep Duration Forecast</b><br><sub>Real Watch Data with Health Guidelines</sub>", 
                             xaxis_title="Date", yaxis_title="Sleep Duration (minutes)",
                             template="plotly_dark", hovermode='x unified', height=650,
                             font=dict(size=12), xaxis_tickformat="%Y-%m-%d")
@@ -2048,10 +2048,10 @@ elif main_section == "🤖 Milestone 2: ML Pipeline":
                         ⚠️ **Reasons sleep data may not be available:**
                         - Not enough historical sleep data (need ≥8 days)
                         - Missing sleep records in dataset
-                        - Sleep data not synced to Fitbit device
+                        - Sleep data not synced to watch device
                         
                         **To enable sleep forecasting:**
-                        1. Ensure your Fitbit device syncs sleep data
+                        1. Ensure your watch device syncs sleep data
                         2. Upload sleep data files to dashboard
                         3. Allow at least 8 days of sleep history
                         """)
@@ -2100,7 +2100,7 @@ elif main_section == "🤖 Milestone 2: ML Pipeline":
                                         annotation_text="Normal (100)", annotation_position="right")
                         
                         fig_hr.update_layout(
-                            title="<b>❤️ 30-Day Heart Rate Forecast</b><br><sub>Real Fitbit Data with Health Zones</sub>", 
+                            title="<b>❤️ 30-Day Heart Rate Forecast</b><br><sub>Real Watch Data with Health Zones</sub>", 
                             xaxis_title="Date", yaxis_title="Heart Rate (BPM)",
                             template="plotly_dark", hovermode='x unified', height=650,
                             font=dict(size=12))
@@ -2143,7 +2143,7 @@ elif main_section == "🤖 Milestone 2: ML Pipeline":
                         - Device compatibility issues
                         
                         **To enable HR forecasting:**
-                        1. Wear your Fitbit device consistently
+                        1. Wear your watch device consistently
                         2. Ensure continuous HR monitoring is enabled
                         3. Allow at least 8 days of HR history
                         4. Re-upload data to dashboard
@@ -3366,7 +3366,7 @@ elif main_section == "⚙️ Settings & Help":
         st.markdown("""
         ### How to Use FitPulse
         
-        1. **Upload Files**: Enable "Use Custom Files" and upload your Fitbit CSV files
+        1. **Upload Files**: Enable "Use Custom Files" and upload your watch CSV files
         2. **Select Section**: Choose from Milestone 1, Milestone 2, or Analysis sections
         3. **View Tasks**: Each milestone contains multiple tasks/steps
         4. **Interpret Results**: Check metrics, charts, and insights
@@ -3558,7 +3558,7 @@ elif main_section == "⚙️ Settings & Help":
             1. Go to **Dashboard Overview** → **Upload Files**
             2. Look for file named: `minuteSleep_merged.csv` or similar
             3. If missing:
-               - Download from Fitbit app (Export → Sleep)
+               - Download from watch app (Export → Sleep)
                - Save as CSV format
                - Re-upload to dashboard
             
@@ -3601,29 +3601,29 @@ elif main_section == "⚙️ Settings & Help":
             **Solutions:**
             
             #### ✅ Step 1: Continue Wearing Your Device
-            - Wear your Fitbit for **at least 8 consecutive nights**
+            - Wear your watch for **at least 8 consecutive nights**
             - Sleep data accumulates automatically
             - Typically takes 1-2 weeks to collect enough data
             
             #### ✅ Step 2: Ensure Automatic Sleep Tracking
-            1. Open Fitbit app
+            1. Open watch app
             2. Go to **Profile** → **Device Settings**
             3. Enable **"Automatic Sleep Tracking"** (if available)
             4. Optional: Set **Sleep Goal** in app
             
             #### ✅ Step 3: Verify Data Sync
-            - Open Fitbit app
+            - Open watch app
             - Look for **Sleep tile** in dashboard
             - If showing: Data is syncing ✅
             - If blank: See "Sync Issues" tab
             
             #### ✅ Step 4: Check Accumulated Data
-            - Export from Fitbit: **Profile** → **Download Data**
+            - Export from watch app: **Profile** → **Download Data**
             - Check sleep CSV file row count
             - At least 1000+ rows = enough data
             
             #### ✅ Step 5: Re-upload & Wait
-            1. Export latest sleep data from Fitbit (2-3 weeks minimum)
+            1. Export latest sleep data from your watch (2-3 weeks minimum)
             2. Upload to FitPulse dashboard
             3. Re-run diagnostics to verify ≥8 days available
             4. Prophet forecast should now work!
@@ -3640,29 +3640,29 @@ elif main_section == "⚙️ Settings & Help":
             
             **Symptoms:**
             - Sleep data hasn't updated in days
-            - Fitbit device shows sleep but FitPulse shows old data
+            - Watch device shows sleep but FitPulse shows old data
             - Data is stale (old dates)
             
             **Solutions:**
             
-            #### ✅ Step 1: Force Fitbit Sync
-            1. Open Fitbit app
+            #### ✅ Step 1: Force Watch Sync
+            1. Open watch app
             2. Pull down to refresh (on mobile)
             3. Wait 30 seconds for sync
             4. Check: Green checkmark = synced ✅
             
-            #### ✅ Step 2: Restart Fitbit Device
+            #### ✅ Step 2: Restart Watch Device
             1. Go to **Profile** → **[Your Device]** → **Restart**
             2. Device will restart (takes 2-3 minutes)
             3. Automatically resync after restart
             
             #### ✅ Step 3: Check Bluetooth
             - Disable/Enable Bluetooth on phone
-            - Keep Fitbit near phone (within 5 meters)
+            - Keep watch near phone (within 5 meters)
             - Ensure no interference from other devices
             
             #### ✅ Step 4: Verify Account Connection
-            1. Fitbit app → **Profile**
+            1. Watch app → **Profile**
             2. Scroll to **Connected Apps**
             3. Look for any red warning symbols
             4. If found: Disconnect and reconnect
@@ -3684,7 +3684,7 @@ elif main_section == "⚙️ Settings & Help":
             ### Problem: "Device Compatibility / Setup Issues"
             
             **Symptoms:**
-            - Fitbit device isn't tracking sleep
+            - Watch device isn't tracking sleep
             - Sleep tracking disabled
             - Device not syncing with app
             
@@ -3692,13 +3692,13 @@ elif main_section == "⚙️ Settings & Help":
             
             #### ✅ Step 1: Verify Device Capability
             **Devices with Built-in Sleep Tracking:**
-            ✅ Fitbit Sense / Sense 2
-            ✅ Fitbit Charge 3 / 4 / 5 / 6
-            ✅ Fitbit Inspire / Inspire 2 / Inspire 3
-            ✅ Fitbit Versa / Ionicx
+            ✅ Smart Watch (Heart Rate & Sleep Sensors)
+            ✅ Fitness Watch / Band with Sleep Tracking
+            ✅ Multisport GPS Watch
+            ✅ Health & Wellness Smart Watch
             
-            ❌ Fitbit Ace (children's model)
-            ❌ Fitbit One (older model)
+            ❌ Basic Step Counter (no sleep sensor)
+            ❌ Older Clip-on Watch Model (no sleep tracking)
             
             **Check your device:** Settings → About Device
             
@@ -3719,16 +3719,16 @@ elif main_section == "⚙️ Settings & Help":
             
             #### ✅ Step 5: Factory Reset (Last Resort)
             If nothing works:
-            1. Fitbit App → **Profile** → **[Device]**
+            1. Watch App → **Profile** → **[Device]**
             2. Scroll to bottom → **Remove Device**
             3. Restart device: Hold button 10+ seconds
             4. Re-pair device with app
             5. Wait 24 hours for new data collection
             
             **Support Resources:**
-            - Fitbit Help: help.fitbit.com
-            - Device Manual: Support in Fitbit app
-            - Community Forum: community.fitbit.com
+            - Watch Support: Check your watch manufacturer's help portal
+            - Device Manual: Support in watch companion app
+            - Community Forum: Watch companion app community forum
             """)
 
 # --- MILESTONE 3: ANOMALY DETECTION & VISUALIZATION ---
@@ -4509,7 +4509,7 @@ elif main_section == "📊 Milestone 4: Dashboard Evaluation":
         
         workflow_steps = {
             "1️⃣ Data Import": {
-                "Description": "Load Fitbit CSV files from user devices",
+                "Description": "Load watch CSV files from user devices",
                 "Tools": "Pandas, File Upload",
                 "Output": "Raw data tables (Daily, Hourly, Minute level)"
             },
@@ -4592,13 +4592,13 @@ elif main_section == "📊 Milestone 4: Dashboard Evaluation":
     # File Upload Section
     elif m4_task == "2️⃣  File Upload & Validation":
         st.markdown("### 📤 Upload and Validate Data Files")
-        st.info("📌 Supported file formats: CSV files from FitBit devices (Daily Activity, Hourly Intensities, etc.)")
+        st.info("📌 Supported file formats: CSV files from watch devices (Daily Activity, Hourly Intensities, etc.)")
         
         uploaded_files = st.file_uploader(
             "Choose CSV files to upload",
             type="csv",
             accept_multiple_files=True,
-            help="Upload Fitbit exported CSV files"
+            help="Upload watch exported CSV files"
         )
         
         if uploaded_files:
@@ -4676,7 +4676,7 @@ elif main_section == "📊 Milestone 4: Dashboard Evaluation":
                     ],
                 )
         else:
-            st.info("👉 Start by uploading CSV files from your Fitbit device exports")
+            st.info("👉 Start by uploading CSV files from your watch device exports")
 
         render_stage_chatbot("m4_upload")
     
@@ -4765,7 +4765,7 @@ elif main_section == "📊 Milestone 4: Dashboard Evaluation":
                 ],
                 tables={"demo_alerts_table": alerts_df},
                 caveats=[
-                    "DEMO/hard-coded data: Alert counts, the alert details table (Users 101–104, dates 2024-03-30 to 2024-04-02), and email/push notification buttons are static demo placeholders, not computed from the uploaded Fitbit dataset."
+                    "DEMO/hard-coded data: Alert counts, the alert details table (Users 101–104, dates 2024-03-30 to 2024-04-02), and email/push notification buttons are static demo placeholders, not computed from the uploaded watch dataset."
                 ],
             )
 
@@ -4825,7 +4825,7 @@ elif main_section == "📊 Milestone 4: Dashboard Evaluation":
                             **Generated:** {pd.Timestamp.now().strftime('%Y-%m-%d %H:%M:%S')}
                             
                             This comprehensive report analyzes health metrics and anomaly detection results 
-                            from your FitBit devices for the selected period.
+                            from your watch devices for the selected period.
                             """)
                         
                         with tab2:

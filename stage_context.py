@@ -22,9 +22,9 @@ _RAW_SLEEP_COLS = {"Id", "date", "value", "logId"}
 STAGE_METADATA: dict[str, dict[str, Any]] = {
     "m1_load": {
         "title": "Milestone 1 · Task 1-2: Load & Preview Files",
-        "objective": "Load all 5 Fitbit CSV datasets and inspect their shapes, columns, and sample structure.",
+        "objective": "Load all 5 watch CSV datasets and inspect their shapes, columns, and sample structure.",
         "generic_description": (
-            "Reads the 5 uploaded Fitbit CSV files (Daily Activity, Hourly Steps, Hourly Intensities, "
+            "Reads the 5 uploaded watch CSV files (Daily Activity, Hourly Steps, Hourly Intensities, "
             "Sleep, and Heart Rate), displays row/column counts for each, and previews the first rows."
         ),
         "depends_on": [],
@@ -42,7 +42,7 @@ STAGE_METADATA: dict[str, dict[str, Any]] = {
         ),
         "depends_on": ["m1_load"],
         "default_caveats": [
-            "Timestamp parsing uses fixed Fitbit date/time formats with errors='coerce', so non-matching formats become NaT."
+            "Timestamp parsing uses fixed watch date/time formats with errors='coerce', so non-matching formats become NaT."
         ],
     },
     "m1_resample": {
