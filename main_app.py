@@ -3330,7 +3330,7 @@ elif main_section == "📋 Export Reports":
         
         # CSV download
         csv = report_df.to_csv(index=False)
-        st.download_button("📥 Download Summary Report (CSV)", csv, "fitpulse_report.csv", "text/csv")
+        st.download_button("📥 Download Summary Report (CSV)", csv, "watch_summary_report.csv", "text/csv")
 
 # --- SETTINGS & HELP ---
 elif main_section == "⚙️ Settings & Help":
