@@ -2,7 +2,7 @@
 
 ## Per-Stage AI Chatbot Setup (`Ask AI about this stage`)
 
-Each stage across Milestones 1–4 includes an **"🤖 Ask AI about this stage"** expander powered by Anthropic Claude. It explains the actual results produced in that stage (and reminds you to run the stage first if you have not executed it yet).
+Each stage across Milestones 1–2 includes a right-side **"🤖 Ask AI"** button powered by Anthropic Claude. It opens an interactive dialog that explains the actual results produced in that stage (and reminds you to run the stage first if you have not executed it yet).
 
 ### 1. Install dependencies
 
@@ -29,7 +29,7 @@ $env:ANTHROPIC_API_KEY = "sk-ant-..."
 $env:ANTHROPIC_MODEL = "claude-sonnet-4-20250514"
 ```
 
-If no API key is configured, FitPulse displays a friendly setup message inside the chatbot expander while keeping all data-prep, ML, anomaly-detection, and dashboard features working normally.
+If no API key is configured, FitPulse displays a friendly setup message inside the AI dialog while keeping all data-prep and ML features working normally.
 
 ### 3. Run the app
 
