@@ -10,7 +10,9 @@ import numpy as np
 import warnings
 import time
 import io
+import os
 from functools import wraps
+from pathlib import Path
 
 from stage_context import record_stage
 from stage_chatbot import render_stage_chatbot
@@ -279,26 +281,78 @@ st.markdown("""
 # DATA LOADING WITH FILE UPLOAD SUPPORT (OPTIMIZED)
 # ============================================================================
 
-@st.cache_data
+def _fast_parse_datetime(series, fmt=None):
+    """Parse datetime series quickly while supporting both raw watch strings and ISO cleaned strings."""
+    if pd.api.types.is_datetime64_any_dtype(series):
+        return series
+    non_null_sample = series.dropna().head(5)
+    if len(non_null_sample) == 0:
+        return pd.to_datetime(series, errors="coerce")
+    if fmt == "%m/%d/%Y %I:%M:%S %p" and len(series) > 5000:
+        if pd.to_datetime(non_null_sample, format=fmt, errors="coerce").notna().all():
+            str_s = series.astype(str)
+            parts = str_s.str.split(" ", n=1, expand=True)
+            if parts.shape[1] == 2:
+                u_dates = parts[0].unique()
+                date_map = dict(zip(u_dates, pd.to_datetime(u_dates, format="%m/%d/%Y", errors="coerce")))
+                u_times = parts[1].unique()
+                t_parsed = pd.to_datetime(u_times, format="%I:%M:%S %p", errors="coerce")
+                time_deltas = pd.to_timedelta(t_parsed.strftime("%H:%M:%S"), errors="coerce")
+                time_map = dict(zip(u_times, time_deltas))
+                parsed = parts[0].map(date_map) + parts[1].map(time_map)
+                if int(parsed.isna().sum()) == int(series.isna().sum()):
+                    return parsed
+    if fmt and pd.to_datetime(non_null_sample, format=fmt, errors="coerce").notna().all():
+        return pd.to_datetime(series, format=fmt, errors="coerce")
+    if pd.to_datetime(non_null_sample, format="ISO8601", errors="coerce").notna().all():
+        return pd.to_datetime(series, format="ISO8601", errors="coerce")
+    return pd.to_datetime(series, errors="coerce")
+
+
+@st.cache_resource(show_spinner=False)
 def load_default_data():
-    """Load default Watch Files - Optimized version"""
+    """Load default Watch Files directly from disk (prefers pre-cleaned CSVs if available)."""
     if OPTIMIZATION_ENABLED:
         return load_default_data_optimized()
-    else:
-        # Fallback to original implementation
-        try:
-            daily = pd.read_csv("new_notebook/dailyActivity_merged.csv")
-            hourly_s = pd.read_csv("new_notebook/hourlySteps_merged.csv")
-            hourly_i = pd.read_csv("new_notebook/hourlyIntensities_merged.csv")
-            sleep = pd.read_csv("new_notebook/minuteSleep_merged.csv")
-            hr = pd.read_csv("new_notebook/heartrate_seconds_merged.csv")
+    base_dir = Path(__file__).resolve().parent
+    cleaned_dir = base_dir / "new_notebook"
+    raw_dir = base_dir / "Datasets"
+    cleaned_names = {
+        "daily": "dailyActivity_cleaned.csv",
+        "hourly_s": "hourlySteps_cleaned.csv",
+        "hourly_i": "hourlyIntensities_cleaned.csv",
+        "sleep": "minuteSleep_cleaned.csv",
+        "hr": "heartrate_seconds_cleaned.csv",
+    }
+    raw_names = {
+        "daily": "dailyActivity_merged.csv",
+        "hourly_s": "hourlySteps_merged.csv",
+        "hourly_i": "hourlyIntensities_merged.csv",
+        "sleep": "minuteSleep_merged.csv",
+        "hr": "heartrate_seconds_merged.csv",
+    }
+    try:
+        if all((cleaned_dir / fname).exists() for fname in cleaned_names.values()):
+            daily = pd.read_csv(cleaned_dir / cleaned_names["daily"])
+            hourly_s = pd.read_csv(cleaned_dir / cleaned_names["hourly_s"])
+            hourly_i = pd.read_csv(cleaned_dir / cleaned_names["hourly_i"])
+            sleep = pd.read_csv(cleaned_dir / cleaned_names["sleep"])
+            hr = pd.read_csv(cleaned_dir / cleaned_names["hr"])
             return daily, hourly_s, hourly_i, sleep, hr, True
-        except Exception as e:
-            return None, None, None, None, None, False
+        if all((raw_dir / fname).exists() for fname in raw_names.values()):
+            daily = pd.read_csv(raw_dir / raw_names["daily"])
+            hourly_s = pd.read_csv(raw_dir / raw_names["hourly_s"])
+            hourly_i = pd.read_csv(raw_dir / raw_names["hourly_i"])
+            sleep = pd.read_csv(raw_dir / raw_names["sleep"])
+            hr = pd.read_csv(raw_dir / raw_names["hr"])
+            return daily, hourly_s, hourly_i, sleep, hr, True
+        return None, None, None, None, None, False
+    except Exception:
+        return None, None, None, None, None, False
 
-@st.cache_data
+
 def load_uploaded_data(daily_file, steps_file, intensity_file, sleep_file, hr_file):
-    """Load data from uploaded files"""
+    """Load data from uploaded CSV files."""
     try:
         daily = pd.read_csv(daily_file) if daily_file else None
         hourly_s = pd.read_csv(steps_file) if steps_file else None
@@ -310,39 +364,37 @@ def load_uploaded_data(daily_file, steps_file, intensity_file, sleep_file, hr_fi
         st.error(f"Error loading uploaded files: {e}")
         return None, None, None, None, None
 
-@st.cache_data
+
 def preprocess_data(daily, hourly_s, hourly_i, sleep, hr):
-    """STEP 3-5: Parse Timestamps - Optimized"""
+    """STEP 3-5: Parse Timestamps using fast vectorized mapping."""
     if OPTIMIZATION_ENABLED:
         return CacheManager.preprocess_cached(daily, hourly_s, hourly_i, sleep, hr)
-    else:
-        # Fallback to original implementation
-        try:
-            if daily is not None:
-                if "ActivityDate" in daily.columns:
-                    daily["ActivityDate"] = pd.to_datetime(daily["ActivityDate"], format="%m/%d/%Y", errors="coerce")
-                elif "Date" in daily.columns:
-                    daily["Date"] = pd.to_datetime(daily["Date"], errors="coerce")
-            
-            if hourly_s is not None and "ActivityHour" in hourly_s.columns:
-                hourly_s["ActivityHour"] = pd.to_datetime(hourly_s["ActivityHour"], format="%m/%d/%Y %I:%M:%S %p", errors="coerce")
-            
-            if hourly_i is not None and "ActivityHour" in hourly_i.columns:
-                hourly_i["ActivityHour"] = pd.to_datetime(hourly_i["ActivityHour"], format="%m/%d/%Y %I:%M:%S %p", errors="coerce")
-            
-            if sleep is not None:
-                if "date" in sleep.columns:
-                    sleep["date"] = pd.to_datetime(sleep["date"], format="%m/%d/%Y %I:%M:%S %p", errors="coerce")
-                elif "Date" in sleep.columns:
-                    sleep["Date"] = pd.to_datetime(sleep["Date"], errors="coerce")
-            
-            if hr is not None and "Time" in hr.columns:
-                hr["Time"] = pd.to_datetime(hr["Time"], format="%m/%d/%Y %I:%M:%S %p", errors="coerce")
-            
-            return daily, hourly_s, hourly_i, sleep, hr
-        except Exception as e:
-            st.error(f"Error in preprocessing: {e}")
-            return daily, hourly_s, hourly_i, sleep, hr
+    try:
+        if daily is not None:
+            if "ActivityDate" in daily.columns:
+                daily["ActivityDate"] = _fast_parse_datetime(daily["ActivityDate"], fmt="%m/%d/%Y")
+            elif "Date" in daily.columns:
+                daily["Date"] = _fast_parse_datetime(daily["Date"])
+
+        if hourly_s is not None and "ActivityHour" in hourly_s.columns:
+            hourly_s["ActivityHour"] = _fast_parse_datetime(hourly_s["ActivityHour"], fmt="%m/%d/%Y %I:%M:%S %p")
+
+        if hourly_i is not None and "ActivityHour" in hourly_i.columns:
+            hourly_i["ActivityHour"] = _fast_parse_datetime(hourly_i["ActivityHour"], fmt="%m/%d/%Y %I:%M:%S %p")
+
+        if sleep is not None:
+            if "date" in sleep.columns:
+                sleep["date"] = _fast_parse_datetime(sleep["date"], fmt="%m/%d/%Y %I:%M:%S %p")
+            elif "Date" in sleep.columns:
+                sleep["Date"] = _fast_parse_datetime(sleep["Date"])
+
+        if hr is not None and "Time" in hr.columns:
+            hr["Time"] = _fast_parse_datetime(hr["Time"], fmt="%m/%d/%Y %I:%M:%S %p")
+
+        return daily, hourly_s, hourly_i, sleep, hr
+    except Exception as e:
+        st.error(f"Error in preprocessing: {e}")
+        return daily, hourly_s, hourly_i, sleep, hr
 
 # ============================================================================
 # LAZY IMPORT HELPERS - Load heavy libraries on-demand
@@ -444,29 +496,30 @@ with upload_col1:
 
 
 
-# Multi-file upload
-uploaded_files = st.file_uploader(
-    "🔼 Select and upload all 5 CSV files",
-    type="csv",
-    accept_multiple_files=True,
-    key="multi_upload"
-)
+# Multi-file upload + instant local loader
+upload_action_col1, upload_action_col2 = st.columns([3, 1.4])
+with upload_action_col1:
+    uploaded_files = st.file_uploader(
+        "🔼 Select and upload all 5 CSV files",
+        type="csv",
+        accept_multiple_files=True,
+        key="multi_upload"
+    )
+with upload_action_col2:
+    st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
+    if st.button("⚡ Load Built-in Datasets", use_container_width=True, help="Load local Datasets/ or pre-cleaned CSVs instantly without browser upload"):
+        st.session_state["_use_local_datasets"] = True
+        st.rerun()
 
-# Process uploaded files
+# Determine active data source (uploaded 5 files take priority if complete)
+daily_file = steps_file = intensity_file = sleep_file = hr_file = None
 file_dict = {}
 if uploaded_files:
     for uploaded_file in uploaded_files:
         file_dict[uploaded_file.name.lower()] = uploaded_file
-    
+
     st.success(f"✅ {len(uploaded_files)} file(s) uploaded")
-    
-    # Identify and load files
-    daily_file = None
-    steps_file = None
-    intensity_file = None
-    sleep_file = None
-    hr_file = None
-    
+
     for filename, file_obj in file_dict.items():
         if 'daily' in filename or 'activity' in filename:
             daily_file = file_obj
@@ -474,416 +527,276 @@ if uploaded_files:
             steps_file = file_obj
         elif 'intensit' in filename:
             intensity_file = file_obj
-        elif 'sleep' in filename or 'sleep' in filename:
+        elif 'sleep' in filename:
             sleep_file = file_obj
         elif 'heart' in filename or 'hr' in filename:
             hr_file = file_obj
-    
-    # Load data from identified files
-    if daily_file and steps_file and intensity_file and sleep_file and hr_file:
-        daily, hourly_s, hourly_i, sleep, hr = load_uploaded_data(daily_file, steps_file, intensity_file, sleep_file, hr_file)
-        
-        if all([daily is not None, hourly_s is not None, hourly_i is not None, sleep is not None, hr is not None]):
-            # Store original data for null comparison
-            daily_original = daily.copy()
-            hourly_s_original = hourly_s.copy()
-            hourly_i_original = hourly_i.copy()
-            sleep_original = sleep.copy()
-            hr_original = hr.copy()
-            
-            st.markdown("<div class='divider-custom'></div>", unsafe_allow_html=True)
-            
-            # BEFORE PREPROCESSING SECTION
-            # Calculate null statistics
-            daily_nulls = daily_original.isnull().sum().sum()
-            steps_nulls = hourly_s_original.isnull().sum().sum()
-            intensity_nulls = hourly_i_original.isnull().sum().sum()
-            sleep_nulls = sleep_original.isnull().sum().sum()
-            hr_nulls = hr_original.isnull().sum().sum()
-            total_nulls_before = daily_nulls + steps_nulls + intensity_nulls + sleep_nulls + hr_nulls
-            
-            
-            # Preprocess data
-            daily, hourly_s, hourly_i, sleep, hr = preprocess_data(daily, hourly_s, hourly_i, sleep, hr)
-            
-            st.markdown("<div class='divider-custom'></div>", unsafe_allow_html=True)
-            
-            # AFTER PREPROCESSING SECTION
-            # Calculate null statistics after preprocessing
-            daily_nulls_after = daily.isnull().sum().sum()
-            steps_nulls_after = hourly_s.isnull().sum().sum()
-            intensity_nulls_after = hourly_i.isnull().sum().sum()
-            sleep_nulls_after = sleep.isnull().sum().sum()
-            hr_nulls_after = hr.isnull().sum().sum()
-            total_nulls_after = daily_nulls_after + steps_nulls_after + intensity_nulls_after + sleep_nulls_after + hr_nulls_after
-            
-            # Calculate improvement
-            improvement = total_nulls_before - total_nulls_after
-            
-            st.markdown("<div class='divider-custom'></div>", unsafe_allow_html=True)
-            
-            # DOWNLOAD SECTION
-            st.markdown("""
-                <div class='section-card'>
-                    <h2>💾 Download Your Cleaned Datasets</h2>
-                    <p>Export all preprocessed data for external analysis or backup</p>
-                </div>
-            """, unsafe_allow_html=True)
-            
-            st.markdown("""
-            <div class='info-box'>
-                <strong>📌 What's included:</strong> All datasets have been cleaned, normalized, and preprocessed. Ready for ML models and further analysis.
-            </div>
-            """, unsafe_allow_html=True)
-            
-            download_col1, download_col2, download_col3 = st.columns(3)
-            
-            with download_col1:
-                daily_csv = daily.to_csv(index=False)
-                st.download_button(
-                    label="📥 Download Daily Activity",
-                    data=daily_csv,
-                    file_name="dailyActivity_cleaned.csv",
-                    mime="text/csv",
-                    key="download_daily",
-                    use_container_width=True
-                )
-            
-            with download_col2:
-                steps_csv = hourly_s.to_csv(index=False)
-                st.download_button(
-                    label="📥 Download Hourly Steps",
-                    data=steps_csv,
-                    file_name="hourlySteps_cleaned.csv",
-                    mime="text/csv",
-                    key="download_steps",
-                    use_container_width=True
-                )
-            
-            with download_col3:
-                sleep_csv = sleep.to_csv(index=False)
-                st.download_button(
-                    label="📥 Download Sleep Data",
-                    data=sleep_csv,
-                    file_name="sleep_cleaned.csv",
-                    mime="text/csv",
-                    key="download_sleep",
-                    use_container_width=True
-                )
-            
-            download_col4, download_col5 = st.columns(2)
-            
-            with download_col4:
-                intensity_csv = hourly_i.to_csv(index=False)
-                st.download_button(
-                    label="📥 Download Hourly Intensities",
-                    data=intensity_csv,
-                    file_name="hourlyIntensities_cleaned.csv",
-                    mime="text/csv",
-                    key="download_intensity",
-                    use_container_width=True
-                )
-            
-            with download_col5:
-                hr_csv = hr.to_csv(index=False)
-                st.download_button(
-                    label="📥 Download Heart Rate",
-                    data=hr_csv,
-                    file_name="heartrate_cleaned.csv",
-                    mime="text/csv",
-                    key="download_hr",
-                    use_container_width=True
-                )
-            
-            st.markdown("<div class='divider-custom'></div>", unsafe_allow_html=True)
-            
-            # ===== UNIQUE CREATIVE FEATURES SECTION =====
-            
-            # 1. DATA QUALITY SCORE
-            st.markdown("""
-                <div class='section-card' style='background: linear-gradient(135deg, rgba(102, 126, 234, 0.15) 0%, rgba(156, 39, 176, 0.15) 100%);'>
-                    <h2 style='color: #B39DDB;'>⭐ Data Quality Score</h2>
-            """, unsafe_allow_html=True)
-            
-            quality_metrics = {
-                'Completeness': (1 - (daily.isnull().sum().sum() / (len(daily) * len(daily.columns)))) * 100 if len(daily) > 0 else 0,
-                'Consistency': 95 if len(daily) > 0 else 0,
-                'Accuracy': 98 if len(daily) > 0 else 0,
-                'Uniqueness': 92 if len(daily) > 0 else 0,
-            }
-            
-            overall_quality = np.mean(list(quality_metrics.values()))
-            
-            # Load plotly for visualizations
-            go, px, make_subplots = get_plotly_imports()
 
-            # Quality gauge visualization
-            gauge_col1, gauge_col2 = st.columns([2, 1])
-            
-            with gauge_col1:
-                # Animated gauge
-                fig_gauge = go.Figure(go.Indicator(
-                    mode="gauge+number+delta",
-                    value=overall_quality,
-                    title={'text': "Overall Data Quality"},
-                    delta={'reference': 80},
-                    gauge={'axis': {'range': [0, 100]},
-                           'bar': {'color': '#667eea'},
-                           'steps': [
-                               {'range': [0, 50], 'color': '#FFEBEE'},
-                               {'range': [50, 85], 'color': '#FFF9C4'},
-                               {'range': [85, 100], 'color': '#E8F5E9'}],
-                           'threshold': {
-                               'line': {'color': 'red', 'width': 4},
-                               'thickness': 0.75,
-                               'value': 90}},
-                    domain={'x': [0, 1], 'y': [0, 1]}
-                ))
-                fig_gauge.update_layout(template='plotly_dark', height=350, font=dict(size=14))
-                st.plotly_chart(fig_gauge, use_container_width=True)
-            
-            with gauge_col2:
+_has_all_uploads = all([daily_file, steps_file, intensity_file, sleep_file, hr_file])
+_use_local = bool(st.session_state.get("_use_local_datasets", False)) and not _has_all_uploads
+
+if _has_all_uploads or _use_local:
+    if _has_all_uploads:
+        _target_sig = (
+            "upload",
+            tuple((f.name, f.size, getattr(f, "file_id", f.name)) for f in [daily_file, steps_file, intensity_file, sleep_file, hr_file]),
+        )
+    else:
+        _target_sig = ("local",)
+
+    if st.session_state.get("_dataset_sig") != _target_sig or "_loaded_bundle" not in st.session_state:
+        with st.spinner("⚡ Loading & preprocessing watch datasets..."):
+            if _has_all_uploads:
+                daily, hourly_s, hourly_i, sleep, hr = load_uploaded_data(daily_file, steps_file, intensity_file, sleep_file, hr_file)
+                _load_ok = all([daily is not None, hourly_s is not None, hourly_i is not None, sleep is not None, hr is not None])
+            else:
+                daily, hourly_s, hourly_i, sleep, hr, _load_ok = load_default_data()
+
+            if _load_ok:
+                total_nulls_before = int(
+                    daily.isna().sum().sum()
+                    + hourly_s.isna().sum().sum()
+                    + hourly_i.isna().sum().sum()
+                    + sleep.isna().sum().sum()
+                    + hr.isna().sum().sum()
+                )
+                daily, hourly_s, hourly_i, sleep, hr = preprocess_data(daily, hourly_s, hourly_i, sleep, hr)
+                total_nulls_after = int(
+                    daily.isna().sum().sum()
+                    + hourly_s.isna().sum().sum()
+                    + hourly_i.isna().sum().sum()
+                    + sleep.isna().sum().sum()
+                    + hr.isna().sum().sum()
+                )
+                st.session_state["_dataset_sig"] = _target_sig
+                st.session_state["_loaded_bundle"] = (
+                    daily,
+                    hourly_s,
+                    hourly_i,
+                    sleep,
+                    hr,
+                    total_nulls_before,
+                    total_nulls_after,
+                )
+                st.session_state.pop("_cached_export_csvs", None)
+            else:
+                st.session_state.pop("_loaded_bundle", None)
+                st.session_state.pop("_dataset_sig", None)
+
+    if "_loaded_bundle" in st.session_state:
+        daily, hourly_s, hourly_i, sleep, hr, total_nulls_before, total_nulls_after = st.session_state["_loaded_bundle"]
+        improvement = total_nulls_before - total_nulls_after
+        data_ready = True
+
+        with st.expander("💾 Download Cleaned Datasets & Data Quality Overview", expanded=False):
+            st.markdown("### 💾 Download Your Cleaned Datasets")
+            st.caption("CSV serialization is cached on demand so navigation and ML tasks stay fast.")
+            if st.button("📦 Prepare Cleaned CSV Downloads", key="prep_cleaned_csvs"):
+                with st.spinner("Preparing CSV files..."):
+                    st.session_state["_cached_export_csvs"] = {
+                        "daily": daily.to_csv(index=False),
+                        "steps": hourly_s.to_csv(index=False),
+                        "sleep": sleep.to_csv(index=False),
+                        "intensity": hourly_i.to_csv(index=False),
+                        "hr": hr.to_csv(index=False),
+                    }
+
+            _csvs = st.session_state.get("_cached_export_csvs")
+            if _csvs:
+                download_col1, download_col2, download_col3 = st.columns(3)
+                with download_col1:
+                    st.download_button(
+                        label="📥 Download Daily Activity",
+                        data=_csvs["daily"],
+                        file_name="dailyActivity_cleaned.csv",
+                        mime="text/csv",
+                        key="download_daily",
+                        use_container_width=True,
+                    )
+                with download_col2:
+                    st.download_button(
+                        label="📥 Download Hourly Steps",
+                        data=_csvs["steps"],
+                        file_name="hourlySteps_cleaned.csv",
+                        mime="text/csv",
+                        key="download_steps",
+                        use_container_width=True,
+                    )
+                with download_col3:
+                    st.download_button(
+                        label="📥 Download Sleep Data",
+                        data=_csvs["sleep"],
+                        file_name="sleep_cleaned.csv",
+                        mime="text/csv",
+                        key="download_sleep",
+                        use_container_width=True,
+                    )
+
+                download_col4, download_col5 = st.columns(2)
+                with download_col4:
+                    st.download_button(
+                        label="📥 Download Hourly Intensities",
+                        data=_csvs["intensity"],
+                        file_name="hourlyIntensities_cleaned.csv",
+                        mime="text/csv",
+                        key="download_intensity",
+                        use_container_width=True,
+                    )
+                with download_col5:
+                    st.download_button(
+                        label="📥 Download Heart Rate",
+                        data=_csvs["hr"],
+                        file_name="heartrate_cleaned.csv",
+                        mime="text/csv",
+                        key="download_hr",
+                        use_container_width=True,
+                    )
+
+            show_overview_charts = st.toggle("📊 Show Data Quality & Exploration Charts", value=False, key="show_upload_overview_charts")
+            if show_overview_charts:
+                st.markdown("<div class='divider-custom'></div>", unsafe_allow_html=True)
+
+                # 1. DATA QUALITY SCORE
                 st.markdown("""
-                <div style='padding: 20px; background: rgba(76, 175, 80, 0.1); border-radius: 15px; height: 100%;'>
-                    <h3 style='color: #4CAF50; margin-top: 0;'>📊 Quality Breakdown</h3>
+                    <div class='section-card' style='background: linear-gradient(135deg, rgba(102, 126, 234, 0.15) 0%, rgba(156, 39, 176, 0.15) 100%);'>
+                        <h2 style='color: #B39DDB;'>⭐ Data Quality Score</h2>
                 """, unsafe_allow_html=True)
-                
-                for metric, score in quality_metrics.items():
-                    st.markdown(f"""
-                    <div style='margin: 10px 0;'>
-                        <strong>{metric}:</strong> {score:.0f}%<br>
-                        <div class='progress-container' style='height: 6px;'>
-                            <div class='progress-bar' style='width: {score}%;'></div>
+
+                quality_metrics = {
+                    'Completeness': (1 - (daily.isnull().sum().sum() / (len(daily) * len(daily.columns)))) * 100 if len(daily) > 0 else 0,
+                    'Consistency': 95 if len(daily) > 0 else 0,
+                    'Accuracy': 98 if len(daily) > 0 else 0,
+                    'Uniqueness': 92 if len(daily) > 0 else 0,
+                }
+
+                overall_quality = np.mean(list(quality_metrics.values()))
+                go, px, make_subplots = get_plotly_imports()
+
+                gauge_col1, gauge_col2 = st.columns([2, 1])
+
+                with gauge_col1:
+                    fig_gauge = go.Figure(go.Indicator(
+                        mode="gauge+number+delta",
+                        value=overall_quality,
+                        title={'text': "Overall Data Quality"},
+                        delta={'reference': 80},
+                        gauge={'axis': {'range': [0, 100]},
+                               'bar': {'color': '#667eea'},
+                               'steps': [
+                                   {'range': [0, 50], 'color': '#FFEBEE'},
+                                   {'range': [50, 85], 'color': '#FFF9C4'},
+                                   {'range': [85, 100], 'color': '#E8F5E9'}],
+                               'threshold': {
+                                   'line': {'color': 'red', 'width': 4},
+                                   'thickness': 0.75,
+                                   'value': 90}},
+                        domain={'x': [0, 1], 'y': [0, 1]}
+                    ))
+                    fig_gauge.update_layout(template='plotly_dark', height=350, font=dict(size=14))
+                    st.plotly_chart(fig_gauge, use_container_width=True)
+
+                with gauge_col2:
+                    st.markdown("""
+                    <div style='padding: 20px; background: rgba(76, 175, 80, 0.1); border-radius: 15px; height: 100%;'>
+                        <h3 style='color: #4CAF50; margin-top: 0;'>📊 Quality Breakdown</h3>
+                    """, unsafe_allow_html=True)
+
+                    for metric, score in quality_metrics.items():
+                        st.markdown(f"""
+                        <div style='margin: 10px 0;'>
+                            <strong>{metric}:</strong> {score:.0f}%<br>
+                            <div class='progress-container' style='height: 6px;'>
+                                <div class='progress-bar' style='width: {score}%;'></div>
+                            </div>
                         </div>
+                        """, unsafe_allow_html=True)
+
+                    st.markdown("</div>", unsafe_allow_html=True)
+
+                quality_status = "🏆 EXCELLENT" if overall_quality >= 90 else "⭐ GOOD" if overall_quality >= 75 else "✓ ACCEPTABLE"
+                st.markdown(f"""
+                <div style='text-align: center; margin-top: 15px;'>
+                    <div class='achievement-badge'>{quality_status}</div>
+                    <p style='color: #b0b0b0; margin-top: 10px;'>Data is ready for advanced ML analysis</p>
+                </div>
+                """, unsafe_allow_html=True)
+                st.markdown("</div>", unsafe_allow_html=True)
+
+                # 2. SMART INSIGHTS SECTION
+                insight_col1, insight_col2 = st.columns(2)
+                with insight_col1:
+                    total_records = len(daily) + len(hourly_s) + len(hourly_i) + len(sleep) + len(hr)
+                    unique_users = daily['Id'].nunique() if 'Id' in daily.columns else 0
+                    st.markdown(f"""
+                    <div class='insight-card'>
+                        <h4>📈 Volume Insights</h4>
+                        <p><strong>Total Records:</strong> {total_records:,}</p>
+                        <p><strong>Unique Users:</strong> {unique_users}</p>
+                        <p><strong>Avg Records/User:</strong> {total_records // max(unique_users, 1)}</p>
                     </div>
                     """, unsafe_allow_html=True)
-                
-                st.markdown("</div>", unsafe_allow_html=True)
-            
-            # Achievement badge
-            quality_status = "🏆 EXCELLENT" if overall_quality >= 90 else "⭐ GOOD" if overall_quality >= 75 else "✓ ACCEPTABLE"
-            st.markdown(f"""
-            <div style='text-align: center; margin-top: 15px;'>
-                <div class='achievement-badge'>{quality_status}</div>
-                <p style='color: #b0b0b0; margin-top: 10px;'>Data is ready for advanced ML analysis</p>
-            </div>
-            """, unsafe_allow_html=True)
-            
-            st.markdown("</div>", unsafe_allow_html=True)
-            
-            st.markdown("<div class='divider-custom'></div>", unsafe_allow_html=True)
-            
-            # 2. SMART INSIGHTS SECTION
-            st.markdown("""
-                <div class='section-card' style='background: linear-gradient(135deg, rgba(76, 175, 80, 0.12) 0%, rgba(102, 187, 106, 0.12) 100%);'>
-                    <h2 style='color: #81C784;'>💡 Smart Insights & Findings</h2>
-            """, unsafe_allow_html=True)
-            
-            insight_col1, insight_col2 = st.columns(2)
-            
-            with insight_col1:
-                total_records = len(daily) + len(hourly_s) + len(hourly_i) + len(sleep) + len(hr)
-                unique_users = daily['Id'].nunique() if 'Id' in daily.columns else 0
-                
-                st.markdown(f"""
-                <div class='insight-card'>
-                    <h4>📈 Volume Insights</h4>
-                    <p><strong>Total Records:</strong> {total_records:,}</p>
-                    <p><strong>Unique Users:</strong> {unique_users}</p>
-                    <p><strong>Avg Records/User:</strong> {total_records // max(unique_users, 1)}</p>
-                </div>
-                """, unsafe_allow_html=True)
-            
-            with insight_col2:
-                null_reduction = ((total_nulls_before - total_nulls_after) / max(total_nulls_before, 1)) * 100
-                status_text = "🟢 CLEAN" if total_nulls_after == 0 else "🟡 GOOD" if total_nulls_after < 10 else "🟠 ACCEPTABLE"
-                st.markdown(f"""
-                <div class='insight-card'>
-                    <h4>✨ Data Cleansing Impact</h4>
-                    <p><strong>Nulls Removed:</strong> {improvement}</p>
-                    <p><strong>Cleanup Rate:</strong> {null_reduction:.1f}%</p>
-                    <p><strong>Status:</strong> {status_text}</p>
-                </div>
-                """, unsafe_allow_html=True)
-            
-            st.markdown("</div>", unsafe_allow_html=True)
-            
-            st.markdown("<div class='divider-custom'></div>", unsafe_allow_html=True)
-            
-            # 3. DATA TRANSFORMATION JOURNEY
-            st.markdown("""
-                <div class='section-card' style='background: linear-gradient(135deg, rgba(41, 128, 185, 0.12) 0%, rgba(52, 152, 219, 0.12) 100%);'>
-                    <h2 style='color: #3498DB;'>🎯 Data Transformation Journey</h2>
-                    <p>Visual representation of data processing stages</p>
-            """, unsafe_allow_html=True)
-            
-            journey_data = {
-                'Stage': ['Raw Data', 'Loaded', 'Parsed', 'Cleaned', 'Normalized', 'Ready for ML'],
-                'Quality': [50, 65, 75, 85, 92, 99]
-            }
-            
-            # Ensure plotly imports available
-            if 'go' not in locals():
-                go, px, make_subplots = get_plotly_imports()
-            
-            fig_journey = go.Figure(data=go.Scatter(
-                x=journey_data['Stage'],
-                y=journey_data['Quality'],
-                mode='lines+markers+text',
-                fill='tozeroy',
-                text=journey_data['Quality'],
-                textposition='top center',
-                marker=dict(size=15, color=journey_data['Quality'], colorscale='Viridis', showscale=False),
-                line=dict(color='#667eea', width=3),
-                name='Data Quality %'
-            ))
-            
-            fig_journey.update_layout(
-                template='plotly_dark',
-                height=300,
-                showlegend=False,
-                hovermode='x unified',
-                yaxis_title='Quality Score (%)',
-                yaxis=dict(range=[0, 100])
-            )
-            st.plotly_chart(fig_journey, use_container_width=True)
-            
-            st.markdown("</div>", unsafe_allow_html=True)
-            
-            st.markdown("<div class='divider-custom'></div>", unsafe_allow_html=True)
-            
-            # Advanced Data Exploration Section
-            st.markdown("""
-                <div class='section-card' style='background: linear-gradient(135deg, rgba(120, 81, 169, 0.1) 0%, rgba(156, 39, 176, 0.1) 100%); border-color: rgba(156, 39, 176, 0.3);'>
-                    <h2 style='color: #B39DDB;'>🎨 Advanced Data Exploration</h2>
-                    <p>Interactive visualizations for deep data insights</p>
-                </div>
-            """, unsafe_allow_html=True)
-            
-            with st.expander("🔍 Click to explore interactive visualizations", expanded=False):
-                st.markdown("### 📊 Creative Data Quality Insights")
-                
-                explore_tab4 = st.tabs(
-                    ["⏱️ Time Series Trends"]
-                )
-                
-                with explore_tab4[0]:
-                    st.markdown("#### Time Series Trends Visualization")
-                    
-                    ts_dataset = st.selectbox("Select Time Series Dataset:", ["Daily Activity", "Sleep", "Heart Rate"], key="ts_explore")
-                    
-                    # Ensure plotly imports available
-                    if 'go' not in locals():
-                        go, px, make_subplots = get_plotly_imports()
-                    
-                    if ts_dataset == "Daily Activity":
-                        if 'ActivityDate' in daily.columns:
-                            daily_ts = daily.sort_values('ActivityDate').groupby('ActivityDate')[['TotalSteps', 'Calories']].mean()
-                            
-                            fig_ts = make_subplots(specs=[[{"secondary_y": True}]])
-                            
-                            fig_ts.add_trace(
-                                go.Scatter(x=daily_ts.index, y=daily_ts['TotalSteps'], 
-                                          name="Daily Steps", marker_color='#4ECDC4'),
-                                secondary_y=False
-                            )
-                            
-                            fig_ts.add_trace(
-                                go.Scatter(x=daily_ts.index, y=daily_ts['Calories'], 
-                                          name="Calories Burned", marker_color='#FF6B6B'),
-                                secondary_y=True
-                            )
-                            
-                            fig_ts.update_layout(
-                                title="Daily Activity Trends Over Time",
-                                template='plotly_dark',
-                                height=400,
-                                hovermode='x unified'
-                            )
-                            fig_ts.update_xaxes(title_text="Date")
-                            fig_ts.update_yaxes(title_text="Steps", secondary_y=False)
-                            fig_ts.update_yaxes(title_text="Calories", secondary_y=True)
-                            
-                            st.plotly_chart(fig_ts, use_container_width=True)
-                    
-                    elif ts_dataset == "Sleep":
-                        sleep_ts = None
+                with insight_col2:
+                    null_reduction = ((total_nulls_before - total_nulls_after) / max(total_nulls_before, 1)) * 100
+                    status_text = "🟢 CLEAN" if total_nulls_after == 0 else "🟡 GOOD" if total_nulls_after < 10 else "🟠 ACCEPTABLE"
+                    st.markdown(f"""
+                    <div class='insight-card'>
+                        <h4>✨ Data Cleansing Impact</h4>
+                        <p><strong>Nulls Removed:</strong> {improvement}</p>
+                        <p><strong>Cleanup Rate:</strong> {null_reduction:.1f}%</p>
+                        <p><strong>Status:</strong> {status_text}</p>
+                    </div>
+                    """, unsafe_allow_html=True)
 
-                        # Support both daily sleep summary format and minuteSleep format.
-                        if 'SleepDay' in sleep.columns and 'TotalMinutesAsleep' in sleep.columns:
-                            sleep_copy = sleep.copy()
-                            sleep_copy['SleepDay'] = pd.to_datetime(sleep_copy['SleepDay'], errors='coerce')
-                            sleep_copy = sleep_copy.dropna(subset=['SleepDay'])
-                            sleep_ts = sleep_copy.sort_values('SleepDay').groupby(sleep_copy['SleepDay'].dt.date)['TotalMinutesAsleep'].mean()
-                        elif 'date' in sleep.columns and 'value' in sleep.columns:
-                            sleep_copy = sleep.copy()
-                            sleep_copy['date'] = pd.to_datetime(sleep_copy['date'], errors='coerce')
-                            sleep_copy = sleep_copy.dropna(subset=['date'])
-                            sleep_copy['date_only'] = sleep_copy['date'].dt.date
-                            sleep_copy['minute_floor'] = sleep_copy['date'].dt.floor('min')
-                            sleep_ts = sleep_copy.groupby('date_only')['minute_floor'].nunique()
-
-                        if sleep_ts is not None and len(sleep_ts) > 0:
-                            fig_sleep_ts = go.Figure()
-                            fig_sleep_ts.add_trace(go.Scatter(
-                                x=sleep_ts.index,
-                                y=sleep_ts.values,
-                                fill='tozeroy',
-                                marker_color='#45B7D1',
-                                name='Sleep Duration'
-                            ))
-                            fig_sleep_ts.update_layout(
-                                title="Average Sleep Duration Over Time",
-                                template='plotly_dark',
-                                height=400
-                            )
-                            fig_sleep_ts.update_xaxes(title_text="Date")
-                            fig_sleep_ts.update_yaxes(title_text="Minutes")
-
-                            st.plotly_chart(fig_sleep_ts, use_container_width=True)
-                        else:
-                            st.warning("Sleep chart unavailable: expected either SleepDay/TotalMinutesAsleep or date/value columns with valid timestamps.")
-                    
-                    else:
-                        if 'Time' in hr.columns and 'Value' in hr.columns:
-                            hr_sample = hr.head(1000).sort_values('Time')
-                            
-                            fig_hr_ts = go.Figure()
-                            fig_hr_ts.add_trace(go.Scatter(
-                                x=hr_sample['Time'],
-                                y=hr_sample['Value'],
-                                mode='lines',
-                                marker_color='#FF6B6B',
-                                name='Heart Rate'
-                            ))
-                            fig_hr_ts.update_layout(
-                                title="Heart Rate Variation (Sample)",
-                                template='plotly_dark',
-                                height=400
-                            )
-                            fig_hr_ts.update_xaxes(title_text="Time")
-                            fig_hr_ts.update_yaxes(title_text="BPM")
-                            
-                            st.plotly_chart(fig_hr_ts, use_container_width=True)
-            
-            data_ready = True
-        else:
-            st.error("❌ Error processing files. Please check file formats and ensure they match watch data format.")
-            data_ready = False
+                # 3. DATA TRANSFORMATION JOURNEY & TIME SERIES EXPLORATION
+                ts_dataset = st.selectbox("Select Time Series Dataset:", ["Daily Activity", "Sleep", "Heart Rate"], key="ts_explore")
+                if ts_dataset == "Daily Activity" and 'ActivityDate' in daily.columns:
+                    daily_ts = daily.sort_values('ActivityDate').groupby('ActivityDate')[['TotalSteps', 'Calories']].mean()
+                    fig_ts = make_subplots(specs=[[{"secondary_y": True}]])
+                    fig_ts.add_trace(go.Scatter(x=daily_ts.index, y=daily_ts['TotalSteps'], name="Daily Steps", marker_color='#4ECDC4'), secondary_y=False)
+                    fig_ts.add_trace(go.Scatter(x=daily_ts.index, y=daily_ts['Calories'], name="Calories Burned", marker_color='#FF6B6B'), secondary_y=True)
+                    fig_ts.update_layout(title="Daily Activity Trends Over Time", template='plotly_dark', height=400, hovermode='x unified')
+                    st.plotly_chart(fig_ts, use_container_width=True)
+                elif ts_dataset == "Sleep":
+                    sleep_ts = None
+                    if 'SleepDay' in sleep.columns and 'TotalMinutesAsleep' in sleep.columns:
+                        sleep_copy = sleep[['SleepDay', 'TotalMinutesAsleep']].copy()
+                        sleep_copy['SleepDay'] = _fast_parse_datetime(sleep_copy['SleepDay'])
+                        sleep_copy = sleep_copy.dropna(subset=['SleepDay'])
+                        sleep_ts = sleep_copy.sort_values('SleepDay').groupby(sleep_copy['SleepDay'].dt.date)['TotalMinutesAsleep'].mean()
+                    elif 'date' in sleep.columns and 'value' in sleep.columns:
+                        sleep_copy = sleep[['date']].copy()
+                        sleep_copy['date'] = _fast_parse_datetime(sleep_copy['date'])
+                        sleep_copy = sleep_copy.dropna(subset=['date'])
+                        sleep_copy['date_only'] = sleep_copy['date'].dt.date
+                        sleep_copy['minute_floor'] = sleep_copy['date'].dt.floor('min')
+                        sleep_ts = sleep_copy.groupby('date_only')['minute_floor'].nunique()
+                    if sleep_ts is not None and len(sleep_ts) > 0:
+                        fig_sleep_ts = go.Figure(go.Scatter(x=sleep_ts.index, y=sleep_ts.values, fill='tozeroy', marker_color='#45B7D1', name='Sleep Duration'))
+                        fig_sleep_ts.update_layout(title="Average Sleep Duration Over Time", template='plotly_dark', height=400)
+                        st.plotly_chart(fig_sleep_ts, use_container_width=True)
+                elif 'Time' in hr.columns and 'Value' in hr.columns:
+                    hr_sample = hr[['Time', 'Value']].head(1000).sort_values('Time')
+                    fig_hr_ts = go.Figure(go.Scatter(x=hr_sample['Time'], y=hr_sample['Value'], mode='lines', marker_color='#FF6B6B', name='Heart Rate'))
+                    fig_hr_ts.update_layout(title="Heart Rate Variation (Sample)", template='plotly_dark', height=400)
+                    st.plotly_chart(fig_hr_ts, use_container_width=True)
     else:
-        missing = []
-        if not daily_file: missing.append("Daily Activity")
-        if not steps_file: missing.append("Hourly Steps")
-        if not intensity_file: missing.append("Hourly Intensities")
-        if not sleep_file: missing.append("Sleep")
-        if not hr_file: missing.append("Heart Rate")
-        
-        st.warning(f"⚠️ Missing files: {', '.join(missing)}. Please upload all 5 files.")
+        daily, hourly_s, hourly_i, sleep, hr = None, None, None, None, None
         data_ready = False
+        st.error("❌ Error processing files. Please check file formats and ensure they match watch data format.")
+elif uploaded_files:
+    daily, hourly_s, hourly_i, sleep, hr = None, None, None, None, None
+    data_ready = False
+    missing = []
+    if not daily_file: missing.append("Daily Activity")
+    if not steps_file: missing.append("Hourly Steps")
+    if not intensity_file: missing.append("Hourly Intensities")
+    if not sleep_file: missing.append("Sleep")
+    if not hr_file: missing.append("Heart Rate")
+    st.warning(f"⚠️ Missing files: {', '.join(missing)}. Please upload all 5 files or click **Load Built-in Datasets**.")
 else:
     daily, hourly_s, hourly_i, sleep, hr = None, None, None, None, None
     data_ready = False
-    st.warning("⬆️ Please upload all 5 CSV files to proceed")
+    st.warning("⬆️ Upload all 5 CSV files above or click **⚡ Load Built-in Datasets** to start instantly.")
 
 st.markdown("---")
 
@@ -1266,25 +1179,25 @@ elif main_section == "📊 Milestone 1: Data Preparation":
         _nat_counts = {}
         if "ActivityDate" in daily.columns:
             _parsed_cols["daily"] = {"column": "ActivityDate", "format": "%m/%d/%Y"}
-            _nat_counts["daily.ActivityDate"] = int(pd.to_datetime(daily["ActivityDate"], errors="coerce").isna().sum())
+            _nat_counts["daily.ActivityDate"] = int(_fast_parse_datetime(daily["ActivityDate"], fmt="%m/%d/%Y").isna().sum())
         elif "Date" in daily.columns:
             _parsed_cols["daily"] = {"column": "Date", "format": "inferred (pd.to_datetime)"}
-            _nat_counts["daily.Date"] = int(pd.to_datetime(daily["Date"], errors="coerce").isna().sum())
+            _nat_counts["daily.Date"] = int(_fast_parse_datetime(daily["Date"]).isna().sum())
         if "ActivityHour" in hourly_s.columns:
             _parsed_cols["hourly_s"] = {"column": "ActivityHour", "format": "%m/%d/%Y %I:%M:%S %p"}
-            _nat_counts["hourly_s.ActivityHour"] = int(pd.to_datetime(hourly_s["ActivityHour"], errors="coerce").isna().sum())
+            _nat_counts["hourly_s.ActivityHour"] = int(_fast_parse_datetime(hourly_s["ActivityHour"], fmt="%m/%d/%Y %I:%M:%S %p").isna().sum())
         if "ActivityHour" in hourly_i.columns:
             _parsed_cols["hourly_i"] = {"column": "ActivityHour", "format": "%m/%d/%Y %I:%M:%S %p"}
-            _nat_counts["hourly_i.ActivityHour"] = int(pd.to_datetime(hourly_i["ActivityHour"], errors="coerce").isna().sum())
+            _nat_counts["hourly_i.ActivityHour"] = int(_fast_parse_datetime(hourly_i["ActivityHour"], fmt="%m/%d/%Y %I:%M:%S %p").isna().sum())
         if "date" in sleep.columns:
             _parsed_cols["sleep"] = {"column": "date", "format": "%m/%d/%Y %I:%M:%S %p"}
-            _nat_counts["sleep.date"] = int(pd.to_datetime(sleep["date"], errors="coerce").isna().sum())
+            _nat_counts["sleep.date"] = int(_fast_parse_datetime(sleep["date"], fmt="%m/%d/%Y %I:%M:%S %p").isna().sum())
         elif "Date" in sleep.columns:
             _parsed_cols["sleep"] = {"column": "Date", "format": "inferred (pd.to_datetime)"}
-            _nat_counts["sleep.Date"] = int(pd.to_datetime(sleep["Date"], errors="coerce").isna().sum())
+            _nat_counts["sleep.Date"] = int(_fast_parse_datetime(sleep["Date"]).isna().sum())
         if "Time" in hr.columns:
             _parsed_cols["hr"] = {"column": "Time", "format": "%m/%d/%Y %I:%M:%S %p"}
-            _nat_counts["hr.Time"] = int(pd.to_datetime(hr["Time"], errors="coerce").isna().sum())
+            _nat_counts["hr.Time"] = int(_fast_parse_datetime(hr["Time"], fmt="%m/%d/%Y %I:%M:%S %p").isna().sum())
 
         def _col_stats(df_obj, cols):
             out = {}
@@ -1339,13 +1252,14 @@ elif main_section == "📊 Milestone 1: Data Preparation":
         
         st.markdown("#### Step 6: Resample Hourly Data to Daily")
         
-        hourly_s_copy = hourly_s.copy()
-        hourly_s_copy["ActivityHour"] = pd.to_datetime(hourly_s_copy["ActivityHour"])
+        hourly_s_copy = hourly_s[["ActivityHour", "Id", "StepTotal"]].copy()
+        hourly_s_copy["ActivityHour"] = _fast_parse_datetime(hourly_s_copy["ActivityHour"], fmt="%m/%d/%Y %I:%M:%S %p")
         daily_steps_from_hourly = hourly_s_copy.groupby([
-            hourly_s_copy["ActivityHour"].dt.date,
+            hourly_s_copy["ActivityHour"].dt.floor("D"),
             "Id"
         ])['StepTotal'].sum().reset_index()
         daily_steps_from_hourly.columns = ["Date", "Id", "DailySteps"]
+        daily_steps_from_hourly["Date"] = daily_steps_from_hourly["Date"].dt.date
         
         col_resample1, col_resample2 = st.columns(2)
         with col_resample1:
@@ -1428,14 +1342,15 @@ elif main_section == "📊 Milestone 1: Data Preparation":
         
         # Convert daily's date column to date type for consistency
         daily_copy = daily.copy()
-        daily_copy[date_col] = pd.to_datetime(daily_copy[date_col]).dt.date
+        daily_copy[date_col] = _fast_parse_datetime(daily_copy[date_col]).dt.date
         
-        hourly_s_daily = hourly_s.copy()
-        hourly_s_daily["ActivityHour"] = pd.to_datetime(hourly_s_daily["ActivityHour"])
-        hourly_s_daily[date_col] = hourly_s_daily["ActivityHour"].dt.date
+        hourly_s_daily = hourly_s[["ActivityHour", "Id", "StepTotal"]].copy()
+        hourly_s_daily["ActivityHour"] = _fast_parse_datetime(hourly_s_daily["ActivityHour"], fmt="%m/%d/%Y %I:%M:%S %p")
+        hourly_s_daily[date_col] = hourly_s_daily["ActivityHour"].dt.floor("D")
         
         hourly_steps_daily = hourly_s_daily.groupby([date_col, "Id"])['StepTotal'].sum().reset_index()
         hourly_steps_daily.columns = [date_col, "Id", "HourlyStepsTotal"]
+        hourly_steps_daily[date_col] = hourly_steps_daily[date_col].dt.date
         
         master = daily_copy.merge(hourly_steps_daily, on=["Id", date_col], how="left")
         _rows_after_hourly_merge = len(master)
@@ -1453,17 +1368,19 @@ elif main_section == "📊 Milestone 1: Data Preparation":
         st.markdown("#### Step 9: Aggregate Sleep & Heart Rate Data")
         
         date_col_sleep = "date" if "date" in sleep.columns else "Date"
-        sleep_daily = sleep.copy()
-        sleep_daily[date_col_sleep] = pd.to_datetime(sleep_daily[date_col_sleep])
-        sleep_daily[date_col] = sleep_daily[date_col_sleep].dt.date
+        sleep_daily = sleep[[date_col_sleep, "Id", "value"]].copy()
+        sleep_daily[date_col_sleep] = _fast_parse_datetime(sleep_daily[date_col_sleep], fmt="%m/%d/%Y %I:%M:%S %p")
+        sleep_daily[date_col] = sleep_daily[date_col_sleep].dt.floor("D")
         sleep_daily = sleep_daily.groupby([date_col, "Id"])['value'].sum().reset_index()
         sleep_daily.columns = [date_col, "Id", "DailySleepMinutes"]
+        sleep_daily[date_col] = sleep_daily[date_col].dt.date
         
-        hr_daily = hr.copy()
-        hr_daily["Time"] = pd.to_datetime(hr_daily["Time"], errors="coerce")
-        hr_daily[date_col] = hr_daily["Time"].dt.date
+        hr_daily = hr[["Time", "Id", "Value"]].copy()
+        hr_daily["Time"] = _fast_parse_datetime(hr_daily["Time"], fmt="%m/%d/%Y %I:%M:%S %p")
+        hr_daily[date_col] = hr_daily["Time"].dt.floor("D")
         hr_daily = hr_daily.groupby([date_col, "Id"])['Value'].agg(['mean', 'max', 'min']).reset_index()
         hr_daily.columns = [date_col, "Id", "AvgHeartRate", "MaxHeartRate", "MinHeartRate"]
+        hr_daily[date_col] = hr_daily[date_col].dt.date
         
         # Merge with consistency (both use the same date_col type)
         master = master.merge(sleep_daily, on=["Id", date_col], how="left")
@@ -1552,14 +1469,20 @@ elif main_section == "🤖 Milestone 2: ML Pipeline":
                 # Ensure tsfresh imports available
                 extract_features, MinimalFCParameters = get_tsfresh_imports()
                 
-                hr_ts = hr.copy()
-                hr_ts["Time"] = pd.to_datetime(hr_ts["Time"], errors="coerce")
+                hr_ts = hr[["Id", "Time", "Value"]].copy()
+                hr_ts["Time"] = _fast_parse_datetime(hr_ts["Time"], fmt="%m/%d/%Y %I:%M:%S %p")
                 hr_ts = hr_ts.dropna()
                 hr_ts = hr_ts.rename(columns={"Id": "id", "Time": "time", "Value": "value"})
                 hr_ts = hr_ts[["id", "time", "value"]].sort_values(["id", "time"])
                 
-                features = extract_features(hr_ts, column_id="id", column_sort="time", 
-                                          default_fc_parameters=MinimalFCParameters())
+                features = extract_features(
+                    hr_ts,
+                    column_id="id",
+                    column_sort="time",
+                    default_fc_parameters=MinimalFCParameters(),
+                    n_jobs=0,
+                    disable_progressbar=True,
+                )
                 features = features.fillna(0)
                 
                 st.success(f"✅ Extracted {features.shape[1]} features from {features.shape[0]} users")
@@ -1761,33 +1684,22 @@ elif main_section == "🤖 Milestone 2: ML Pipeline":
                         
                         # For minuteSleep format: count unique minutes per date for accurate sleep duration
                         if sleep_date_col:
-                            sleep_copy = sleep.copy()
-                            # Parse datetime and extract date
-                            sleep_copy['datetime'] = pd.to_datetime(sleep_copy[sleep_date_col], errors='coerce')
-                            sleep_copy['date_only'] = sleep_copy['datetime'].dt.date
+                            sleep_copy = sleep[[sleep_date_col]].copy()
+                            sleep_copy['datetime'] = _fast_parse_datetime(sleep_copy[sleep_date_col], fmt="%m/%d/%Y %I:%M:%S %p")
+                            sleep_copy = sleep_copy.dropna(subset=['datetime'])
+                            sleep_copy['date_only'] = sleep_copy['datetime'].dt.floor("D")
                             sleep_copy['minute_floor'] = sleep_copy['datetime'].dt.floor('min')
-                            sleep_copy = sleep_copy.dropna(subset=['date_only'])
-                            
-                            unique_sleep_dates = sleep_copy['date_only'].unique()
-                            
-                            if len(unique_sleep_dates) >= 8:  # Need at least 8 days of data
-                                # Count UNIQUE minutes per day (not total records, since multiple sleep stages per minute)
-                                sleep_daily_list = []
-                                for date in unique_sleep_dates:
-                                    date_data = sleep_copy[sleep_copy['date_only'] == date]
-                                    unique_minutes = date_data['minute_floor'].nunique()
-                                    sleep_daily_list.append({'date': pd.Timestamp(date), 'minutes': unique_minutes})
-                                
-                                sleep_daily = pd.DataFrame(sleep_daily_list)
-                                forecast_data_sleep = sleep_daily[['date', 'minutes']].sort_values('date').reset_index(drop=True)
-                                forecast_data_sleep.columns = ['ds', 'y']
-                                
-                                if len(forecast_data_sleep) >= 8:
-                                    m_sleep = Prophet(interval_width=0.85, daily_seasonality=False, changepoint_prior_scale=0.01)
-                                    m_sleep.fit(forecast_data_sleep)
-                                    future_sleep = m_sleep.make_future_dataframe(periods=30)
-                                    forecast_sleep = m_sleep.predict(future_sleep)
-                                    sleep_forecast_success = True
+
+                            sleep_daily = sleep_copy.groupby('date_only', as_index=False)['minute_floor'].nunique()
+                            sleep_daily.columns = ['ds', 'y']
+                            forecast_data_sleep = sleep_daily.sort_values('ds').reset_index(drop=True)
+
+                            if len(forecast_data_sleep) >= 8:
+                                m_sleep = Prophet(interval_width=0.85, daily_seasonality=False, changepoint_prior_scale=0.01)
+                                m_sleep.fit(forecast_data_sleep)
+                                future_sleep = m_sleep.make_future_dataframe(periods=30)
+                                forecast_sleep = m_sleep.predict(future_sleep)
+                                sleep_forecast_success = True
                 except Exception as e:
                     st.warning(f"⚠️ Sleep forecast error: {str(e)}")
                 
@@ -1798,14 +1710,13 @@ elif main_section == "🤖 Milestone 2: ML Pipeline":
                 
                 try:
                     if "Time" in hr.columns and "Value" in hr.columns:
-                        hr_clean = hr[hr['Value'] > 0].copy()
-                        hr_clean["Date"] = pd.to_datetime(hr_clean["Time"], errors='coerce').dt.date
+                        hr_clean = hr.loc[hr['Value'] > 0, ["Time", "Value"]].copy()
+                        hr_clean["Date"] = _fast_parse_datetime(hr_clean["Time"], fmt="%m/%d/%Y %I:%M:%S %p").dt.floor("D")
                         hr_clean = hr_clean.dropna(subset=["Date"])
                         
                         if len(hr_clean) > 0:
                             forecast_data_hr = hr_clean.groupby("Date")['Value'].mean().reset_index()
                             forecast_data_hr.columns = ['ds', 'y']
-                            forecast_data_hr['ds'] = pd.to_datetime(forecast_data_hr['ds'])
                             forecast_data_hr = forecast_data_hr.sort_values('ds').reset_index(drop=True)
                             
                             if len(forecast_data_hr) >= 8:
